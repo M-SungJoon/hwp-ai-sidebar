@@ -3,7 +3,7 @@
   --surface: #ffffff;
   --surface-2: #f1f5f9;
   --border: #d5dde8;
-  --border-control: #94a3b8;
+  --border-control: #64748b;
   --text: #0f172a;
   --text-secondary: #334155;
   --muted: #475569;
@@ -11,16 +11,14 @@
   --primary-hover: #1d4ed8;
   --primary-ink: #1d4ed8;
   --primary-soft: #eff6ff;
-  --primary-border: #60a5fa;
+  --primary-border: #3b82f6;
   --success: #15803d;
   --success-hover: #166534;
   --success-ink: #166534;
   --success-bg: #dcfce7;
-  --danger: #b91c1c;
   --danger-ink: #991b1b;
   --danger-bg: #fee2e2;
   --danger-border: #dc2626;
-  --warn: #b45309;
   --warn-ink: #92400e;
   --warn-bg: #fef3c7;
   --warn-border: #d97706;
@@ -168,6 +166,12 @@ code {
   background: #e2e8f0;
 }
 
+.chip[aria-expanded="true"] {
+  background: #dbeafe;
+  border-color: var(--primary);
+  color: var(--primary-ink);
+}
+
 .icon-btn {
   border: 1px solid var(--border-control);
   background: var(--surface);
@@ -191,12 +195,20 @@ code {
   background: transparent;
 }
 
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: var(--surface-2);
   color: var(--text);
 }
 
-.icon-btn.active {
+.icon-btn:disabled,
+.link-btn:disabled,
+.attach-del-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.icon-btn.active,
+.icon-btn[aria-expanded="true"] {
   background: #dbeafe;
   border-color: var(--primary);
   color: var(--primary-ink);
@@ -607,12 +619,24 @@ code {
   line-height: 1.45;
 }
 
-/* Floating Alert */
+.field-error {
+  margin-top: 5px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--danger-ink);
+}
+
+/* Footer-anchored Floating Alert */
+.footer-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
 .alert {
-  position: fixed;
+  position: absolute;
   left: 12px;
   right: 12px;
-  bottom: 54px;
+  bottom: calc(100% + 8px);
   z-index: 50;
   display: flex;
   align-items: flex-start;
@@ -622,7 +646,7 @@ code {
   border-radius: 8px;
   font-size: 0.75rem;
   line-height: 1.45;
-  border: 1px solid #60a5fa;
+  border: 1px solid var(--primary-border);
   background: #eff6ff;
   color: #1e3a8a;
   box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
@@ -1457,6 +1481,11 @@ textarea#instructionInput::placeholder {
   border-color: var(--primary-border);
 }
 
+.proposal-card.is-located {
+  border-color: var(--primary);
+  background: #f8fbff;
+}
+
 .proposal-card.status-applied {
   border-color: #4ade80;
   background: #f7fef9;
@@ -1506,8 +1535,6 @@ textarea#instructionInput::placeholder {
 .badge-type { background: #dbeafe; color: #1e3a8a; }
 .badge-working { background: #dbeafe; color: var(--primary-ink); }
 .badge-pending { background: var(--warn-bg); color: var(--warn-ink); }
-.badge-applied { background: var(--success-bg); color: var(--success-ink); }
-.badge-rejected { background: #e2e8f0; color: var(--text-secondary); }
 .badge-undone { background: #e0e7ff; color: #3730a3; }
 .badge-edited { background: #ccfbf1; color: #115e59; }
 
@@ -1572,13 +1599,25 @@ textarea#instructionInput::placeholder {
   border-radius: 3px;
 }
 
+.diff-label {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  margin-bottom: 2px;
+  text-decoration: none;
+}
+
 .diff-del {
   background: var(--danger-bg);
   color: #7f1d1d;
   padding: 7px 10px;
-  text-decoration: line-through;
   white-space: pre-wrap;
-  word-break: break-word;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.diff-del-text {
+  text-decoration: line-through;
 }
 
 .diff-ins {
@@ -1586,7 +1625,8 @@ textarea#instructionInput::placeholder {
   color: #14532d;
   padding: 7px 10px;
   white-space: pre-wrap;
-  word-break: break-word;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .diff-info {
@@ -1675,6 +1715,15 @@ textarea#instructionInput::placeholder {
 
 .onboarding-steps li {
   margin-bottom: 3px;
+}
+
+.onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+  margin-bottom: 4px;
 }
 
 .empty-safety-note {
@@ -1819,10 +1868,19 @@ textarea#instructionInput::placeholder {
   background: #e2e8f0;
 }
 
+.btn:active:not(:disabled),
+.tab:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.chip:active:not(:disabled),
+.preset-chip:active:not(:disabled),
+.ext-chip:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
 .btn-ghost {
   background: transparent;
   color: var(--text-secondary);
-  border-color: var(--border-control);
+  border-color: transparent;
 }
 
 .btn-ghost:hover:not(:disabled) {
@@ -1909,5 +1967,15 @@ textarea#instructionInput::placeholder {
 
   .card, .doc-bar, .btn, .tab, .chip, .icon-btn, .proposal-card {
     border: 1px solid CanvasText;
+  }
+
+  .brand-dot, .chip-dot, .status-dot {
+    border: 2px solid CanvasText;
+  }
+
+  .tab.active, .preset-chip.active, .ext-chip.active, .scope-btn.active {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }

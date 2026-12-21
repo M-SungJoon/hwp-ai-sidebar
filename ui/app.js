@@ -52,6 +52,9 @@ const state = {
   selectedInstanceIndex: 0,
   busy: false,
   busyProposal: null, // { pid, action }
+  locatedPid: null,
+  pollFailCount: 0,
+  lastAnnouncedReqKey: '',
   hwpSyncNeeded: null, // { message }
   dismissedSummaryRid: null,
   composerExpandedOverride: null, // null (auto) | true | false
@@ -61,6 +64,34 @@ const state = {
   settingsHydrated: false,
   requestStartMap: new Map(), // rid -> ms timestamp
 };
+
+const PREFS_KEY = 'hwp_ai_sidebar_prefs_v1';
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (p.applyMode === 'replace' || p.applyMode === 'reload') $('applyModeSelect').value = p.applyMode;
+    if (typeof p.tracked === 'boolean') $('trackedCheck').checked = p.tracked;
+    if (typeof p.saveFirst === 'boolean') $('saveFirstCheck').checked = p.saveFirst;
+  } catch {}
+}
+function savePrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      applyMode: $('applyModeSelect')?.value || 'replace',
+      tracked: Boolean($('trackedCheck')?.checked),
+      saveFirst: Boolean($('saveFirstCheck')?.checked),
+    }));
+  } catch {}
+}
+
+function announceStatus(msg) {
+  const el = $('statusAnnouncer');
+  if (!el || !msg) return;
+  el.textContent = '';
+  requestAnimationFrame(() => { el.textContent = msg; });
+}
 
 const renderCache = {
   codexLogsSig: null,
@@ -112,7 +143,7 @@ function hideAlert() {
 
 function hideAllInlineConfirms() {
   pendingConfirm = null;
-  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar']) {
+  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar', 'cancelReqConfirm']) {
     const el = $(id);
     if (el) {
       el.classList.add('hidden');
@@ -293,24 +324,32 @@ function renderComposerCollapse() {
   const toggleBtn = $('composerToggleBtn');
   if (!card || !bar || !body) return;
 
+  const hasDoc = Boolean(state.session?.docId);
   const hasResults = (state.proposals?.length || 0) > 0 || (state.memos?.length || 0) > 0;
   const running = isRequestRunning();
-  const canCollapse = hasResults || running;
+  const canCollapse = !hasDoc || hasResults || running;
   const collapsed = canCollapse && (state.composerExpandedOverride === null ? true : !state.composerExpandedOverride);
 
   card.classList.toggle('is-collapsed', collapsed);
   bar.classList.toggle('hidden', !collapsed);
   body.classList.toggle('hidden', collapsed);
   if (collapseBtn) collapseBtn.classList.toggle('hidden', !canCollapse || collapsed);
-  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    toggleBtn.textContent = hasDoc ? '새 검토 펼치기' : '검토 옵션 미리보기';
+  }
 
   if (collapsed) {
-    const scopeLabel = state.scope === 'selection' ? '선택 영역' : '문서 전체';
-    const attCount = state.selectedAids.size;
-    const attPart = attCount ? ` · 참고 ${attCount}건` : '';
-    const instr = ($('instructionInput')?.value || state.lastSubmittedInstruction || '').trim();
-    const snippet = instr ? ` · ${instr.slice(0, 22)}${instr.length > 22 ? '…' : ''}` : '';
-    $('composerSummaryText').textContent = `${scopeLabel}${attPart}${snippet}`;
+    if (!hasDoc) {
+      $('composerSummaryText').textContent = '문서를 불러온 뒤 검토 지시를 입력할 수 있습니다';
+    } else {
+      const scopeLabel = state.scope === 'selection' ? '선택 영역' : '문서 전체';
+      const attCount = state.selectedAids.size;
+      const attPart = attCount ? ` · 참고 ${attCount}건` : '';
+      const instr = ($('instructionInput')?.value || state.lastSubmittedInstruction || '').trim();
+      const snippet = instr ? ` · ${instr.slice(0, 22)}${instr.length > 22 ? '…' : ''}` : '';
+      $('composerSummaryText').textContent = `${scopeLabel}${attPart}${snippet}`;
+    }
   }
 }
 
@@ -342,28 +381,47 @@ function renderHeader() {
     }
   }
 
+  const syncBtn = $('syncBtn');
+  const titleEl = $('hwpDocTitle');
+  const metaEl = $('hwpDocMeta');
   if (inst) {
     dot.className = mismatch ? 'brand-dot warn' : 'brand-dot online';
-    $('hwpDocTitle').textContent = `${inst.docName}${inst.isModified ? ' *' : ''}`;
+    const titleStr = `${inst.docName}${inst.isModified ? ' *' : ''}`;
     const ver = inst.version ? `한글 ${inst.version}` : inst.moniker;
     const pages = inst.pageCount ? ` · ${inst.pageCount}쪽` : '';
-    $('hwpDocMeta').textContent = `${ver}${pages}${inst.docPath ? ` · ${inst.docPath}` : ' (저장 전 문서)'}`;
-    $('syncBtn').textContent = sess?.docId && !mismatch ? '다시 불러오기' : '문서 불러오기';
+    const metaStr = `${ver}${pages}${inst.docPath ? ` · ${inst.docPath}` : ' (저장 전 문서)'}`;
+    titleEl.textContent = titleStr;
+    titleEl.title = titleStr;
+    metaEl.textContent = metaStr;
+    metaEl.title = metaStr;
+    syncBtn.disabled = state.busy;
+    syncBtn.textContent = sess?.docId && !mismatch ? '다시 불러오기' : '문서 불러오기';
   } else if (isManual) {
     dot.className = 'brand-dot online';
-    $('hwpDocTitle').textContent = sess.sourceName || sess.title || '직접 연 .hwpx 문서';
-    $('hwpDocMeta').textContent = '로컬 .hwpx 파일 직접 열기 모드 (하단 [.hwpx 저장]으로 내려받기)';
-    $('syncBtn').textContent = '문서 불러오기';
+    const titleStr = sess.sourceName || sess.title || '직접 연 .hwpx 문서';
+    const metaStr = '로컬 .hwpx 파일 직접 열기 모드 (하단 [.hwpx 저장]으로 내려받기)';
+    titleEl.textContent = titleStr;
+    titleEl.title = titleStr;
+    metaEl.textContent = metaStr;
+    metaEl.title = metaStr;
+    syncBtn.disabled = true;
+    syncBtn.textContent = '문서 불러오기';
   } else if (state.hwp?.hangulInstalled === false) {
     dot.className = 'brand-dot error';
-    $('hwpDocTitle').textContent = '한컴오피스 한글 미설치';
-    $('hwpDocMeta').textContent = '아래 [.hwpx 직접 열기]로 문서를 열어 검토할 수 있습니다';
-    $('syncBtn').textContent = '문서 불러오기';
+    titleEl.textContent = '한컴오피스 한글 미설치';
+    titleEl.title = '한컴오피스 한글 미설치';
+    metaEl.textContent = '아래 [.hwpx 직접 열기]로 문서를 열어 검토할 수 있습니다';
+    metaEl.title = metaEl.textContent;
+    syncBtn.disabled = true;
+    syncBtn.textContent = '문서 불러오기';
   } else {
     dot.className = 'brand-dot warn';
-    $('hwpDocTitle').textContent = '열린 한글 창이 없습니다';
-    $('hwpDocMeta').textContent = '한글을 열면 자동 연결됩니다. 안 되면 한글·사이드바 실행 권한을 맞춰 주세요';
-    $('syncBtn').textContent = '문서 불러오기';
+    titleEl.textContent = '열린 한글 창이 없습니다';
+    titleEl.title = '열린 한글 창이 없습니다';
+    metaEl.textContent = '한글을 열면 자동 연결됩니다. 안 되면 한글·사이드바 실행 권한을 맞춰 주세요';
+    metaEl.title = metaEl.textContent;
+    syncBtn.disabled = true;
+    syncBtn.textContent = '문서 불러오기';
   }
 
   // 세션 동기화 상태 배지
@@ -405,10 +463,19 @@ function renderHeader() {
     }
   }
 
+  // 로컬 서버 단절 배너
+  const offlineBanner = $('serverOfflineBanner');
+  if (offlineBanner) {
+    offlineBanner.classList.toggle('hidden', state.pollFailCount < 2);
+  }
+
   // AI 엔진 칩 (비개발자 친화 라벨)
   const cx = state.codex;
   const cxDot = $('codexDot');
-  if (cx?.status === 'running') {
+  if (state.pollFailCount >= 2) {
+    cxDot.className = 'chip-dot error';
+    $('codexLabel').textContent = '연결 끊김';
+  } else if (cx?.status === 'running') {
     cxDot.className = 'chip-dot online';
     $('codexLabel').textContent = 'AI 엔진 준비됨';
   } else if (cx?.status === 'starting') {
@@ -435,11 +502,11 @@ function renderHeader() {
     ? `등록됨: ${sec} (${state.hwp.securityModulePath})`
     : '미등록 (한글 접근 시 보안 승인창이 뜰 수 있습니다. DLL을 등록하면 팝업 없이 동작합니다.)';
 
-  // Codex log box (변경 시에만 갱신)
+  // Codex log box (변경 시에만 갱신, 비어지면 기본 문구 복원)
   const nextLogText = cx?.logs?.length
     ? cx.logs.map((l) => `[${fmtTime(l.at)}] ${l.text}`).join('\n')
-    : (cx?.lastError || '');
-  if (nextLogText && renderCache.codexLogsSig !== nextLogText) {
+    : (cx?.lastError || '로그 없음');
+  if (renderCache.codexLogsSig !== nextLogText) {
     renderCache.codexLogsSig = nextLogText;
     const logBox = $('codexLogBox');
     const wasNearBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 24;
@@ -462,12 +529,16 @@ function renderHeader() {
     recapBtn.disabled = !inst || state.busy;
   }
 
-  // 수동 .hwpx 저장 버튼
+  // 수동 .hwpx 저장 버튼 & 반영 방식 옵션 가시성
   const dlBtn = $('downloadHwpxBtn');
+  const applyModeEl = $('applyModeSelect');
+  const showDownload = Boolean(sess?.docId && (!inst || isManual));
   if (dlBtn) {
-    const showDownload = Boolean(sess?.docId && (!inst || isManual));
     dlBtn.classList.toggle('hidden', !showDownload);
     dlBtn.disabled = state.busy;
+  }
+  if (applyModeEl) {
+    applyModeEl.classList.toggle('hidden', isManual);
   }
 
   // 검토 요청 버튼 및 비활성 사유 안내
@@ -599,11 +670,18 @@ function renderFolderPicker() {
   const totalCheckedCount = scan.checkedPaths.size;
   const hiddenCheckedCount = Math.max(0, totalCheckedCount - visibleCheckedCount);
 
+  const remainingSlots = Math.max(0, 100 - (state.attachments?.length || 0));
+  const overLimitCount = Math.max(0, totalCheckedCount - remainingSlots);
   const hiddenNote = $('folderHiddenNote');
   if (hiddenNote) {
-    if (scan.filterExt !== 'all' && hiddenCheckedCount > 0) {
+    if (overLimitCount > 0) {
+      $('folderHiddenNoteText').textContent = `문서당 최대 100건 한도입니다. 현재 선택 ${totalCheckedCount}건 중 ${remainingSlots}건만 추가됩니다.`;
+      hiddenNote.classList.remove('hidden');
+      $('folderSelectOnlyVisibleBtn')?.classList.add('hidden');
+    } else if (scan.filterExt !== 'all' && hiddenCheckedCount > 0) {
       $('folderHiddenNoteText').textContent = `다른 형식 ${hiddenCheckedCount}개도 함께 선택됨 (총 ${totalCheckedCount}개)`;
       hiddenNote.classList.remove('hidden');
+      $('folderSelectOnlyVisibleBtn')?.classList.remove('hidden');
     } else {
       hiddenNote.classList.add('hidden');
     }
@@ -613,8 +691,10 @@ function renderFolderPicker() {
     ? `현재 ${visibleCheckedCount}개 · 총 ${totalCheckedCount}개 선택`
     : `${totalCheckedCount}개 선택됨`;
   const confirmBtn = $('confirmFolderFilesBtn');
-  confirmBtn.disabled = totalCheckedCount === 0 || state.busy;
-  confirmBtn.textContent = totalCheckedCount > 0 ? `${totalCheckedCount}개 파일 추가` : '선택한 파일 추가';
+  confirmBtn.disabled = totalCheckedCount === 0 || remainingSlots === 0 || state.busy;
+  confirmBtn.textContent = totalCheckedCount > 0
+    ? `${Math.min(totalCheckedCount, remainingSlots)}개 파일 추가`
+    : '선택한 파일 추가';
 
   const sig = JSON.stringify([
     scan.rootPath,
@@ -951,6 +1031,15 @@ function renderActiveRequest() {
   const running = isRequestRunning(latest);
   updateElapsedTicker(latest);
 
+  const statusKey = `${latest.rid}:${latest.status}`;
+  if (state.lastAnnouncedReqKey !== statusKey) {
+    state.lastAnnouncedReqKey = statusKey;
+    if (isAwaiting) announceStatus('AI가 확인 질문을 보냈습니다.');
+    else if (latest.status === 'working') announceStatus('AI가 문서를 검토하고 있습니다.');
+    else if (!running && latest.error) announceStatus('AI 검토가 실패했습니다.');
+    else if (!running && latest.summary) announceStatus('AI 검토가 완료되었습니다.');
+  }
+
   if (running) {
     activeCard.classList.remove('hidden');
     const badge = $('reqStatusBadge');
@@ -1180,20 +1269,24 @@ function renderProposalDiff(p) {
     if (del && ins) {
       const inlineHtml = renderInlineRedlineHtml(del, ins);
       if (inlineHtml) return inlineHtml;
+      return `
+        <div class="diff-block">
+          <div class="diff-del"><span class="diff-label">변경 전</span><span class="diff-del-text">${escapeHtml(del)}</span></div>
+          <div class="diff-ins"><span class="diff-label">변경 후</span>${escapeHtml(ins)}</div>
+        </div>
+      `;
     }
-    return `
-      <div class="diff-block">
-        ${del ? `<div class="diff-del">${escapeHtml(del)}</div>` : ''}
-        <div class="diff-ins">${ins ? escapeHtml(ins) : '(삭제)'}</div>
-      </div>
-    `;
+    if (del && !ins) {
+      return `<div class="diff-block"><div class="diff-del"><span class="diff-label">삭제</span><span class="diff-del-text">${escapeHtml(del)}</span></div></div>`;
+    }
+    return `<div class="diff-block"><div class="diff-ins"><span class="diff-label">추가</span>${escapeHtml(ins)}</div></div>`;
   }
   if (p.type === 'insert') {
     const text = p.text || (Array.isArray(p.paragraphs) ? p.paragraphs.join('\n') : '') || '(새 문단 삽입)';
-    return `<div class="diff-block"><div class="diff-ins">+ ${escapeHtml(text)}</div></div>`;
+    return `<div class="diff-block"><div class="diff-ins"><span class="diff-label">문단 추가</span>+ ${escapeHtml(text)}</div></div>`;
   }
   if (p.type === 'delete' || p.type === 'delete_paragraphs') {
-    return `<div class="diff-block"><div class="diff-del">${escapeHtml(p.find || p.text || '문단 삭제')}</div></div>`;
+    return `<div class="diff-block"><div class="diff-del"><span class="diff-label">문단 삭제</span><span class="diff-del-text">${escapeHtml(p.find || p.text || '문단 삭제')}</span></div></div>`;
   }
   const detail = p.summary || p.description || p.reason || `${TYPE_LABELS[p.type] || p.type} 변경 제안`;
   return `<div class="diff-block"><div class="diff-info">${escapeHtml(detail)}</div></div>`;
@@ -1226,16 +1319,20 @@ function updateProposalCounts() {
   return { pending, applied, rejected, memos };
 }
 
-function renderOnboardingEmptyHtml() {
+function renderOnboardingEmptyHtml(hasHwp) {
   return `
     <div class="empty-state onboarding-state">
       <div class="empty-icon">${SVG_DOC_CHECK}</div>
       <div class="empty-title">한글 문서를 불러와 AI 검토를 시작하세요</div>
       <ol class="onboarding-steps">
-        <li>한글에서 문서를 열고 상단 <strong>[문서 불러오기]</strong>를 누릅니다.</li>
+        <li>한글에서 문서를 열고 <strong>[문서 불러오기]</strong>를 누릅니다.</li>
         <li>필요하면 참고 자료를 추가한 뒤 <strong>[AI 검토 요청]</strong>을 실행합니다.</li>
         <li>도착한 제안을 항목별로 확인·수정해 원하는 내용만 <strong>[반영]</strong>합니다.</li>
       </ol>
+      <div class="onboarding-actions">
+        <button type="button" class="btn btn-sm ${hasHwp ? 'btn-primary' : 'btn-secondary'}" data-onboard-action="sync" ${hasHwp ? '' : 'disabled'}>문서 불러오기</button>
+        <button type="button" class="btn btn-sm ${hasHwp ? 'btn-secondary' : 'btn-primary'}" data-onboard-action="open-file">.hwpx 직접 열기</button>
+      </div>
       <div class="empty-safety-note">반영 전 원본 문서는 <code>data/backups/</code>에 자동 백업됩니다.</div>
     </div>`;
 }
@@ -1298,6 +1395,7 @@ function renderProposals() {
     mismatch,
     state.busy,
     busyPropKey,
+    state.locatedPid,
     editKey,
     applied.length,
     rejected.length,
@@ -1344,7 +1442,7 @@ function renderProposals() {
 
   if (!list.length) {
     if (!state.session?.docId) {
-      container.innerHTML = renderOnboardingEmptyHtml();
+      container.innerHTML = renderOnboardingEmptyHtml(hasHwp);
     } else if (state.filter === 'pending' && (applied.length > 0 || rejected.length > 0)) {
       container.innerHTML = renderCompletionCardHtml(applied.length, rejected.length, hasHwp);
     } else {
@@ -1407,8 +1505,12 @@ function renderProposals() {
         actionButtons = `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="reopen" ${dis}>${reopenText}</button>`;
       }
 
+      const isNonTextDupReason = !['replace', 'insert', 'delete', 'delete_paragraphs'].includes(p.type)
+        && !p.summary && !p.description && Boolean(p.reason);
+      const isLocated = state.locatedPid != null && Number(state.locatedPid) === Number(p.pid);
+
       return `
-        <article class="proposal-card status-${escapeHtml(p.status)}${isEditing ? ' is-editing' : ''}">
+        <article class="proposal-card status-${escapeHtml(p.status)}${isEditing ? ' is-editing' : ''}${isLocated ? ' is-located' : ''}" data-pid="${p.pid}">
           <div class="proposal-head">
             <div class="proposal-tags">
               <span class="badge badge-type">${escapeHtml(typeLabel)}</span>
@@ -1419,10 +1521,10 @@ function renderProposals() {
             <span class="hint">#${p.pid}</span>
           </div>
           ${renderProposalDiff(p)}
-          ${p.reason ? `<div class="proposal-reason">${escapeHtml(p.reason)}</div>` : ''}
+          ${p.reason && !isNonTextDupReason ? `<div class="proposal-reason">${escapeHtml(p.reason)}</div>` : ''}
           <div class="proposal-actions">
             <div>
-              ${loc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}">한글에서 위치 보기</button>` : ''}
+              ${loc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${p.pid}" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}">한글에서 위치 보기</button>` : ''}
             </div>
             <div class="proposal-actions-right">
               ${actionButtons}
@@ -1457,6 +1559,7 @@ async function pollState({ background = false } = {}) {
   pollTimer = null;
   try {
     const s = await api('/api/sidebar/state');
+    state.pollFailCount = 0;
     state.hwp = s.hwp;
     state.session = s.session;
     state.codex = s.codex;
@@ -1473,7 +1576,12 @@ async function pollState({ background = false } = {}) {
         ? snap.activity
         : (Array.isArray(snap.activity?.items) ? snap.activity.items : []);
     } else {
+      state.doc = null;
+      state.requests = [];
+      state.proposals = [];
+      state.memos = [];
       state.attachments = [];
+      state.activity = [];
     }
     renderHeader();
     renderActiveRequest();
@@ -1483,6 +1591,11 @@ async function pollState({ background = false } = {}) {
       updateProposalCounts();
     }
   } catch (e) {
+    state.pollFailCount++;
+    if (state.pollFailCount === 2) {
+      announceStatus('로컬 서버와 연결이 끊어졌습니다.');
+      renderHeader();
+    }
     console.error(e);
   } finally {
     pollInFlight = false;
@@ -1664,6 +1777,7 @@ async function scanAndOpenPath(explicitPath = '') {
     }
 
     const allFiles = collectVisibleTreeFiles(scan.tree, 'all', []);
+    const remainingSlots = Math.max(0, 100 - (state.attachments?.length || 0));
     state.folderScan = {
       rootPath: scan.rootPath,
       rootName: scan.rootName,
@@ -1673,7 +1787,7 @@ async function scanAndOpenPath(explicitPath = '') {
       extCounts: scan.extCounts || {},
       truncated: Boolean(scan.truncated),
       filterExt: 'all',
-      checkedPaths: new Set(allFiles.map((f) => f.fullPath)),
+      checkedPaths: new Set(allFiles.slice(0, remainingSlots).map((f) => f.fullPath)),
       collapsedDirs: new Set(),
     };
     renderFolderPicker();
@@ -1872,10 +1986,16 @@ async function submitReview() {
   if (isRequestRunning()) return;
   if (!state.session?.docId) return showAlert('먼저 상단에서 [문서 불러오기]를 눌러 주세요.', 'error');
   const instruction = $('instructionInput').value.trim();
+  const instrErr = $('instructionError');
   if (!instruction) {
+    if (instrErr) {
+      instrErr.textContent = 'AI에게 맡길 검토 지시 내용을 입력해 주세요.';
+      instrErr.classList.remove('hidden');
+    }
     $('instructionInput').focus();
-    return showAlert('AI에게 맡길 검토 지시 내용을 입력해 주세요.', 'error');
+    return;
   }
+  if (instrErr) instrErr.classList.add('hidden');
   if (state.scope === 'selection' && !state.selection?.text) {
     return showAlert('먼저 한글에서 영역을 드래그한 뒤 [다시 가져오기]를 눌러 주세요.', 'error');
   }
@@ -1987,9 +2107,11 @@ async function handleProposalAction(pid, action) {
     const label = { apply: '반영', reject: '거절', undo: '되돌리기', reopen: '다시 열기' }[action] || action;
     if (shouldSyncHwp) {
       try {
+        const hadBackup = Boolean(state.session?.lastBackupPath);
         await pushCurrentDocToHangul({ skipBackupIfExists: true });
         state.hwpSyncNeeded = null;
-        showAlert(`제안 #${pid} ${label} 후 한글 문서에 바로 적용했습니다.`, 'success', 3000);
+        const backupNote = !hadBackup && action === 'apply' ? ' (원본 자동 백업됨 · Ctrl+Z 취소 가능)' : '';
+        showAlert(`제안 #${pid} ${label} 후 한글 문서에 적용했습니다.${backupNote}`, 'success', 3800);
       } catch (hwpErr) {
         state.hwpSyncNeeded = { message: `제안 #${pid} ${label}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
         showAlert(state.hwpSyncNeeded.message, 'error');
@@ -1998,6 +2120,9 @@ async function handleProposalAction(pid, action) {
       showAlert(`제안 #${pid} ${label} 완료`, 'success', 2500);
     }
     await pollState();
+    const nextAction = $('proposalList')?.querySelector('.prop-action, #startNewReviewBtn');
+    if (nextAction) nextAction.focus();
+    else $('filterTabs')?.querySelector('.tab.active')?.focus();
   } catch (e) {
     showAlert(e.message, 'error');
   } finally {
@@ -2137,16 +2262,22 @@ async function deleteAllMemos() {
 }
 
 function updateTabUI() {
+  let activeTabId = 'tabPending';
   document.querySelectorAll('#filterTabs .tab').forEach((btn) => {
     const active = btn.dataset.filter === state.filter;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+    if (active && btn.id) activeTabId = btn.id;
   });
+  $('proposalList')?.setAttribute('aria-labelledby', activeTabId);
 }
 
 function updatePresetUI() {
   document.querySelectorAll('.preset-chip[data-preset]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.preset === state.activePresetId);
+    const active = btn.dataset.preset === state.activePresetId;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
   });
   const presetAttachHint = $('presetAttachHint');
   if (presetAttachHint) {
@@ -2182,7 +2313,14 @@ $('dismissRetryBtn').addEventListener('click', () => {
   state.hwpSyncNeeded = null;
   renderHeader();
 });
-$('refreshHwpBtn').addEventListener('click', () => pollState());
+$('refreshHwpBtn').addEventListener('click', async () => {
+  await pollState();
+  showAlert('한글 창 연결 상태를 새로 확인했습니다.', 'info', 2500);
+});
+$('reconnectServerBtn').addEventListener('click', () => pollState());
+$('applyModeSelect').addEventListener('change', savePrefs);
+$('trackedCheck').addEventListener('change', savePrefs);
+$('saveFirstCheck').addEventListener('change', savePrefs);
 $('reviewBtn').addEventListener('click', submitReview);
 $('retryReviewBtn').addEventListener('click', () => {
   if (state.lastSubmittedInstruction && !$('instructionInput').value.trim()) {
@@ -2409,7 +2547,6 @@ $('attachList').addEventListener('click', async (e) => {
   }
   const del = e.target.closest('.attach-del-btn');
   if (!del) return;
-  del.disabled = true;
   await removeAttachment(del.dataset.aid);
 });
 
@@ -2510,6 +2647,7 @@ document.querySelectorAll('.preset-chip[data-prompt]').forEach((btn) => {
 });
 
 $('instructionInput').addEventListener('input', (e) => {
+  $('instructionError')?.classList.add('hidden');
   const v = e.target.value.trim();
   if (state.activePresetId && !ALL_PRESET_PROMPTS.has(v)) {
     state.activePresetId = '';
@@ -2542,6 +2680,22 @@ $('filterTabs').addEventListener('click', (e) => {
   renderProposals();
 });
 
+$('filterTabs').addEventListener('keydown', (e) => {
+  const tabs = [...document.querySelectorAll('#filterTabs .tab')];
+  const curIdx = tabs.indexOf(document.activeElement);
+  if (curIdx === -1) return;
+  let nextIdx = -1;
+  if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % tabs.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = tabs.length - 1;
+  if (nextIdx >= 0) {
+    e.preventDefault();
+    tabs[nextIdx].focus();
+    tabs[nextIdx].click();
+  }
+});
+
 $('proposalList').addEventListener('input', (e) => {
   if (e.target.id === 'proposalEditTextarea' && state.editingProposal) {
     state.editingProposal.value = e.target.value;
@@ -2552,9 +2706,11 @@ $('proposalList').addEventListener('keydown', (e) => {
   if (e.target.id === 'proposalEditTextarea' && state.editingProposal) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
       e.preventDefault();
+      e.stopPropagation();
       saveEditedProposal(state.editingProposal.pid, { applyAfter: false });
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       state.editingProposal = null;
       renderProposals();
     }
@@ -2562,6 +2718,12 @@ $('proposalList').addEventListener('keydown', (e) => {
 });
 
 $('proposalList').addEventListener('click', async (e) => {
+  const onboardBtn = e.target.closest('[data-onboard-action]');
+  if (onboardBtn) {
+    if (onboardBtn.dataset.onboardAction === 'sync') syncFromHangul({ newSession: false });
+    else if (onboardBtn.dataset.onboardAction === 'open-file') $('manualFileInput').click();
+    return;
+  }
   if (e.target.closest('#startNewReviewBtn')) {
     state.composerExpandedOverride = true;
     renderComposerCollapse();
@@ -2597,18 +2759,25 @@ $('proposalList').addEventListener('click', async (e) => {
   }
   const actBtn = e.target.closest('.prop-action');
   if (actBtn) {
-    actBtn.disabled = true;
     await handleProposalAction(actBtn.dataset.pid, actBtn.dataset.action);
     return;
   }
   const delMemoBtn = e.target.closest('.memo-delete-btn');
   if (delMemoBtn) {
-    delMemoBtn.disabled = true;
-    await deleteMemo(delMemoBtn.dataset.memoId);
+    const memoId = delMemoBtn.dataset.memoId;
+    showInlineConfirm({
+      containerId: 'bulkConfirmBar',
+      message: '이 검토 메모를 삭제할까요? 삭제한 메모는 되돌릴 수 없습니다.',
+      confirmLabel: '메모 삭제',
+      confirmBtnClass: 'btn-danger-ghost',
+      danger: true,
+      onConfirm: () => deleteMemo(memoId),
+    });
     return;
   }
   const locBtn = e.target.closest('.locate-btn');
   if (locBtn) {
+    const pid = locBtn.dataset.pid ? Number(locBtn.dataset.pid) : null;
     try {
       let res = await api('/api/sidebar/hwp/locate', {
         method: 'POST',
@@ -2624,6 +2793,9 @@ $('proposalList').addEventListener('click', async (e) => {
       }
       if (res.found === false) {
         showAlert('한글 문서에서 해당 문장을 찾지 못했습니다.', 'info', 3000);
+      } else if (pid != null) {
+        state.locatedPid = pid;
+        renderProposals();
       }
     } catch (err) {
       showAlert(err.message, 'error');
@@ -2675,7 +2847,7 @@ async function submitQuestionAnswer({ choice = null, text = null } = {}) {
 $('questionChoices').addEventListener('click', async (e) => {
   const btn = e.target.closest('.choice-btn');
   if (!btn || state.busy) return;
-  btn.disabled = true;
+  $('questionChoices').querySelectorAll('.choice-btn').forEach((b) => { b.disabled = true; });
   await submitQuestionAnswer({ choice: btn.dataset.choice });
 });
 
@@ -2693,16 +2865,25 @@ $('answerInput').addEventListener('keydown', async (e) => {
   }
 });
 
-$('cancelReqBtn').addEventListener('click', async () => {
+$('cancelReqBtn').addEventListener('click', () => {
   const latest = getLatestRequest();
   if (!latest || !state.session?.docId) return;
-  try {
-    await api(`/api/sidebar/docs/${state.session.docId}/requests/${latest.rid}/cancel`, { method: 'POST' });
-    showAlert('검토 요청을 취소했습니다.', 'info');
-    await pollState();
-  } catch (e) {
-    showAlert(e.message, 'error');
-  }
+  showInlineConfirm({
+    containerId: 'cancelReqConfirm',
+    message: '진행 중인 AI 검토 요청을 취소할까요?',
+    confirmLabel: '검토 취소',
+    confirmBtnClass: 'btn-danger-ghost',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await api(`/api/sidebar/docs/${state.session.docId}/requests/${latest.rid}/cancel`, { method: 'POST' });
+        showAlert('검토 요청을 취소했습니다.', 'info');
+        await pollState();
+      } catch (e) {
+        showAlert(e.message, 'error');
+      }
+    },
+  });
 });
 
 // Settings, Help & Dock
@@ -2722,13 +2903,15 @@ $('closeHelpBtn').addEventListener('click', () => setDrawerOpen('helpDrawer', fa
 
 $('dockToggleBtn').addEventListener('click', async () => {
   try {
+    const nextEnabled = !state.dock?.enabled;
     const res = await api('/api/sidebar/dock', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: !state.dock?.enabled }),
+      body: JSON.stringify({ enabled: nextEnabled }),
     });
     state.dock = res.dock;
     renderHeader();
+    showAlert(res.dock?.enabled ? '한글 창 자동 도킹을 켰습니다.' : '한글 창 자동 도킹을 껐습니다.', 'info', 2500);
   } catch (e) {
     showAlert(e.message, 'error');
   }
@@ -2895,4 +3078,5 @@ document.addEventListener('visibilitychange', () => {
     pollState({ background: true });
   }
 });
+loadPrefs();
 pollState();

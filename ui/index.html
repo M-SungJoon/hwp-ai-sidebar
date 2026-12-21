@@ -87,6 +87,17 @@
         </div>
       </div>
 
+      <!-- 로컬 서버 연결 끊김 배너 -->
+      <div class="banner banner-error hidden" id="serverOfflineBanner" role="alert">
+        <div class="banner-body">
+          <strong class="banner-title">로컬 서버와 연결이 끊어졌습니다</strong>
+          <div class="banner-desc">사이드바 백엔드가 응답하지 않습니다. 실행 상태를 확인한 뒤 다시 연결해 주세요.</div>
+        </div>
+        <div class="banner-actions">
+          <button type="button" class="btn btn-xs btn-secondary" id="reconnectServerBtn">다시 연결</button>
+        </div>
+      </div>
+
       <div class="sync-options">
         <label class="checkbox-inline">
           <input type="checkbox" id="saveFirstCheck" />
@@ -291,11 +302,11 @@
           </div>
 
           <div class="preset-row" role="group" aria-label="자주 쓰는 검토 유형">
-            <button type="button" class="preset-chip" data-preset="compare" data-prompt="첨부된 참고 자료와 한글 문서의 내용(수치, 날짜, 고유명사, 사실관계, 누락·불일치 항목)을 항목별로 대조 검토해 주세요. 어긋나거나 누락된 부분은 수정 제안으로 만들어 주고, 확인이 필요한 사항은 메모로 남겨 주세요.">자료 대조</button>
-            <button type="button" class="preset-chip" data-preset="typo" data-prompt="문서 전체의 오탈자, 띄어쓰기, 어색한 표현을 찾아 교정 제안을 만들어 주세요. 원문 의미와 전문 용어는 유지하세요.">오탈자·문체</button>
-            <button type="button" class="preset-chip" data-preset="concise" data-prompt="문서의 논리 흐름, 중복 표현, 불명확한 문장을 검토해 간결하고 명확하게 다듬는 제안을 만들어 주세요.">논리·간결화</button>
-            <button type="button" class="preset-chip" data-preset="numbers" data-prompt="본문과 표에 나오는 수치, 단위, 날짜, 용어 표기의 일관성을 점검하고 어긋난 부분을 수정 제안해 주세요.">표·수치 점검</button>
-            <button type="button" class="preset-chip" data-preset="formal" data-prompt="공문서·보고서 격식에 맞게 어조와 서술어를 통일하고, 핵심 메시지가 돋보이도록 수정 제안을 만들어 주세요.">공문서 격식</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="compare" data-prompt="첨부된 참고 자료와 한글 문서의 내용(수치, 날짜, 고유명사, 사실관계, 누락·불일치 항목)을 항목별로 대조 검토해 주세요. 어긋나거나 누락된 부분은 수정 제안으로 만들어 주고, 확인이 필요한 사항은 메모로 남겨 주세요.">자료 대조</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="typo" data-prompt="문서 전체의 오탈자, 띄어쓰기, 어색한 표현을 찾아 교정 제안을 만들어 주세요. 원문 의미와 전문 용어는 유지하세요.">오탈자·문체</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="concise" data-prompt="문서의 논리 흐름, 중복 표현, 불명확한 문장을 검토해 간결하고 명확하게 다듬는 제안을 만들어 주세요.">논리·간결화</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="numbers" data-prompt="본문과 표에 나오는 수치, 단위, 날짜, 용어 표기의 일관성을 점검하고 어긋난 부분을 수정 제안해 주세요.">표·수치 점검</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="formal" data-prompt="공문서·보고서 격식에 맞게 어조와 서술어를 통일하고, 핵심 메시지가 돋보이도록 수정 제안을 만들어 주세요.">공문서 격식</button>
           </div>
 
           <div class="inline-confirm hidden" id="presetConflictBar" role="region" aria-label="작성 중인 지시문 덮어쓰기 확인"></div>
@@ -307,8 +318,10 @@
           <textarea
             id="instructionInput"
             rows="3"
+            aria-describedby="instructionError"
             placeholder="예: 오탈자와 어색한 표현을 교정하고, 2장 표의 합계가 맞는지 검토해 줘 (Ctrl+Enter 요청)"
           ></textarea>
+          <div class="field-error hidden" id="instructionError" role="alert"></div>
           <div class="prompt-options">
             <label class="checkbox-inline">
               <input type="checkbox" id="preserveStructureCheck" />
@@ -324,17 +337,18 @@
       </section>
 
       <!-- 진행 중인 AI 요청 / AI 질문 카드 -->
-      <section class="card status-card hidden" id="activeRequestCard" aria-live="polite">
+      <section class="card status-card hidden" id="activeRequestCard" aria-label="진행 중인 AI 검토 상태">
         <div class="status-header">
           <div class="status-title-wrap">
             <span class="badge badge-working" id="reqStatusBadge"><span class="status-dot" aria-hidden="true"></span><span id="reqStatusText">검토 중</span></span>
             <strong class="req-title" id="reqTitle">AI가 문서를 검토하고 있습니다...</strong>
           </div>
           <div class="status-right">
-            <span class="elapsed-time" id="reqElapsed" aria-label="경과 시간">00:00</span>
+            <span class="elapsed-time" id="reqElapsed" aria-live="off" aria-label="경과 시간">00:00</span>
             <button type="button" class="btn btn-xs btn-ghost" id="cancelReqBtn">취소</button>
           </div>
         </div>
+        <div class="inline-confirm hidden" id="cancelReqConfirm" role="region" aria-label="검토 취소 확인"></div>
         <div class="activity-list" id="activityList"></div>
 
         <!-- AI 질문(ask) 응답 폼 -->
@@ -368,10 +382,10 @@
       <section class="proposals-section" aria-label="수정 제안 및 검토 메모">
         <div class="tabs-bar">
           <div class="tabs" id="filterTabs" role="tablist" aria-label="제안 상태 탭">
-            <button type="button" class="tab active" role="tab" aria-selected="true" data-filter="pending">대기 <span id="cntPending">0</span></button>
-            <button type="button" class="tab" role="tab" aria-selected="false" data-filter="applied">반영 <span id="cntApplied">0</span></button>
-            <button type="button" class="tab" role="tab" aria-selected="false" data-filter="rejected">거절 <span id="cntRejected">0</span></button>
-            <button type="button" class="tab" role="tab" aria-selected="false" data-filter="memos">메모 <span id="cntMemos">0</span></button>
+            <button type="button" class="tab active" id="tabPending" role="tab" aria-selected="true" aria-controls="proposalList" tabindex="0" data-filter="pending">대기 <span id="cntPending">0</span></button>
+            <button type="button" class="tab" id="tabApplied" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="applied">반영 <span id="cntApplied">0</span></button>
+            <button type="button" class="tab" id="tabRejected" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="rejected">거절 <span id="cntRejected">0</span></button>
+            <button type="button" class="tab" id="tabMemos" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="memos">메모 <span id="cntMemos">0</span></button>
           </div>
           <div class="bulk-actions hidden" id="bulkActions">
             <button type="button" class="btn btn-xs btn-success" id="applyAllBtn">모두 반영</button>
@@ -385,7 +399,7 @@
         <!-- 인라인 일괄 반영/거절/메모 삭제 확인 바 -->
         <div class="inline-confirm hidden" id="bulkConfirmBar" role="region" aria-label="일괄 작업 확인"></div>
 
-        <div id="proposalList" class="proposal-list" role="tabpanel">
+        <div id="proposalList" class="proposal-list" role="tabpanel" aria-labelledby="tabPending">
           <div class="empty-state onboarding-state">
             <div class="empty-icon" aria-hidden="true">
               <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -396,39 +410,47 @@
             </div>
             <div class="empty-title">한글 문서를 불러와 AI 검토를 시작하세요</div>
             <ol class="onboarding-steps">
-              <li>한글에서 문서를 열고 상단 <strong>[문서 불러오기]</strong>를 누릅니다.</li>
+              <li>한글에서 문서를 열고 <strong>[문서 불러오기]</strong>를 누릅니다.</li>
               <li>필요하면 참고 자료를 추가한 뒤 <strong>[AI 검토 요청]</strong>을 실행합니다.</li>
               <li>도착한 제안을 항목별로 확인·수정해 원하는 내용만 <strong>[반영]</strong>합니다.</li>
             </ol>
+            <div class="onboarding-actions">
+              <button type="button" class="btn btn-sm btn-primary" data-onboard-action="sync">문서 불러오기</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-onboard-action="open-file">.hwpx 직접 열기</button>
+            </div>
             <div class="empty-safety-note">반영 전 원본 문서는 <code>data/backups/</code>에 자동 백업됩니다.</div>
           </div>
         </div>
       </section>
     </main>
 
-    <!-- 하단 플로팅 토스트 알림 -->
-    <div class="alert hidden" id="alertBox" role="status" aria-live="polite" aria-atomic="true">
-      <div class="alert-text" id="alertText"></div>
-      <button type="button" class="alert-close" id="alertCloseBtn" aria-label="알림 닫기">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
-    </div>
+    <!-- 상태 전환 전용 스크린리더 알림 영역 -->
+    <div id="statusAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
-    <!-- 하단 한글 반영 옵션 바 -->
-    <footer class="footer">
-      <div class="footer-options">
-        <label class="sr-only" for="applyModeSelect">한글 반영 방식</label>
-        <select id="applyModeSelect" title="한글 반영 방식">
-          <option value="replace">본문 교체 · Ctrl+Z 가능</option>
-          <option value="reload">파일 다시 열기 · 서식 100%</option>
-        </select>
-        <label class="checkbox-inline" title="한글의 변경 내용 추적 표시를 함께 저장합니다">
-          <input type="checkbox" id="trackedCheck" />
-          <span>변경추적</span>
-        </label>
-        <button type="button" class="btn btn-xs btn-secondary hidden" id="downloadHwpxBtn" title="수정 반영된 .hwpx 파일을 내려받습니다">.hwpx 저장</button>
+    <!-- 하단 한글 반영 옵션 바 + 푸터 상단 앵커 토스트 -->
+    <div class="footer-wrap">
+      <div class="alert hidden" id="alertBox" role="status" aria-live="polite" aria-atomic="true">
+        <div class="alert-text" id="alertText"></div>
+        <button type="button" class="alert-close" id="alertCloseBtn" aria-label="알림 닫기">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
       </div>
-    </footer>
+
+      <footer class="footer">
+        <div class="footer-options">
+          <label class="sr-only" for="applyModeSelect">한글 반영 방식</label>
+          <select id="applyModeSelect" title="한글 반영 방식">
+            <option value="replace">본문 교체 · Ctrl+Z 가능</option>
+            <option value="reload">파일 다시 열기 · 서식 100%</option>
+          </select>
+          <label class="checkbox-inline" id="trackedLabel" title="한글의 변경 내용 추적 표시를 함께 저장합니다">
+            <input type="checkbox" id="trackedCheck" />
+            <span>변경추적</span>
+          </label>
+          <button type="button" class="btn btn-xs btn-secondary hidden" id="downloadHwpxBtn" title="수정 반영된 .hwpx 파일을 내려받습니다">.hwpx 저장</button>
+        </div>
+      </footer>
+    </div>
   </div>
 
   <script src="app.js" type="module"></script>
