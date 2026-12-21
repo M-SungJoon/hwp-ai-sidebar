@@ -25,6 +25,7 @@ const OUT_DIR = path.join(DATA_DIR, 'out');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const CONFIG_PATH = path.join(DATA_DIR, 'cowork-config.json');
 const DOCK_STATE_PATH = path.join(DATA_DIR, 'dock-state.json');
+const EXCEPTIONS_PATH = path.join(DATA_DIR, 'review-exceptions.json');
 
 const SIDEBAR_PORT = Number(process.env.SIDEBAR_PORT || 18787);
 
@@ -77,7 +78,43 @@ function writeDockState(patch) {
   return next;
 }
 
-function startCoreServer(cfg) {
+function readExceptions() {
+  if (!fs.existsSync(EXCEPTIONS_PATH)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(EXCEPTIONS_PATH, 'utf-8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((r) => r && typeof r === 'object' && r.id);
+  } catch {
+    return [];
+  }
+}
+
+function writeExceptions(list) {
+  const clean = Array.isArray(list) ? list : [];
+  fs.writeFileSync(EXCEPTIONS_PATH, JSON.stringify(clean, null, 2), 'utf-8');
+  return clean;
+}
+
+function formatExceptionsPromptBlock(rules) {
+  if (!Array.isArray(rules) || !rules.length) return '';
+  const lines = [];
+  for (const r of rules) {
+    if (r.kind === 'pair' && r.find) {
+      const extra = r.note ? ` (${r.note})` : '';
+      if (r.replace != null && r.replace !== '') {
+        lines.push(`- "${r.find}" → "${r.replace}"로 수정하지 말고 원문 표기("${r.find}")를 그대로 유지하세요.${extra}`);
+      } else {
+        lines.push(`- "${r.find}" 표기는 작성자가 의도한 형식이므로 수정 제안하지 마세요.${extra}`);
+      }
+    } else if (r.note) {
+      lines.push(`- ${r.note}`);
+    }
+  }
+  if (!lines.length) return '';
+  return '\n\n[사용자 표기·문법 예외 규칙 — 아래 표기는 작성자가 의도한 형식이므로 수정 제안하지 마세요]\n' + lines.join('\n');
+}
+
+function startCoreServer(cfg, { onUnexpectedExit } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(CORE_ROOT, 'server', 'index.js')], {
       cwd: CORE_ROOT,
@@ -89,6 +126,8 @@ function startCoreServer(cfg) {
         HWPX_COWORK_PORT: '0',
         HWPX_COWORK_AI: 'off',
         HWPX_COWORK_HANGUL_CHECK: '0',
+        HWPX_COWORK_LAYOUT_CHECK: '0',
+        HWPX_COWORK_PAGE_ESTIMATE: '0',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -96,6 +135,7 @@ function startCoreServer(cfg) {
 
     let settled = false;
     let bootLogs = '';
+    let recentStderr = '';
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
@@ -117,13 +157,16 @@ function startCoreServer(cfg) {
     child.stderr.on('data', (d) => {
       const s = String(d);
       bootLogs += s;
+      recentStderr = (recentStderr + s).slice(-2000);
       if (process.env.DEBUG_CORE === '1') process.stderr.write(s);
     });
-    child.on('exit', (code) => {
+    child.on('exit', (code, signal) => {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
         reject(new Error(`hwpx-cowork 코어 서버가 종료되었습니다 (code=${code}):\n${bootLogs}`));
+      } else if (typeof onUnexpectedExit === 'function') {
+        onUnexpectedExit({ child, code, signal, stderr: recentStderr.trim() });
       }
     });
   });
@@ -300,6 +343,108 @@ export function matchSelectionToTarget(paragraphs, selection) {
   }
 
   return best ? best.target : null;
+}
+
+function countOccurrencesInText(haystack, needle) {
+  if (!haystack || !needle) return 0;
+  let count = 0;
+  let idx = 0;
+  while ((idx = haystack.indexOf(needle, idx)) !== -1) {
+    count++;
+    idx += Math.max(1, needle.length);
+  }
+  return count;
+}
+
+export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' } = {}) {
+  const rawNeedle = String(text || '').split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0) || '';
+  const needle = rawNeedle.slice(0, 80);
+  const cleanRef = String(ref || '').trim();
+  const basePlan = { text: needle, context: '', occurrence: 1, contextOccurrence: 1, inContextOccurrence: 1 };
+  if (!Array.isArray(paragraphs) || !paragraphs.length || !cleanRef) return basePlan;
+
+  const targetIdx = paragraphs.findIndex((p) => String(p?.ref || '') === cleanRef);
+  if (targetIdx < 0) return basePlan;
+
+  const paraText = String(paragraphs[targetIdx]?.text ?? '');
+  if (!paraText) return basePlan;
+
+  // 문단 안에서 대상 문구(needle) 위치 파악
+  const effectiveNeedle = needle;
+  const matchIdx = effectiveNeedle ? paraText.indexOf(effectiveNeedle) : -1;
+
+  // needle이 없으면 문단 첫 줄을 문맥으로 사용
+  if (!effectiveNeedle || matchIdx === -1) {
+    const firstLine = paraText.split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0) || '';
+    if (!firstLine) return basePlan;
+    const ctx = firstLine.slice(0, 56);
+    let ctxOcc = 0;
+    for (let i = 0; i <= targetIdx; i++) {
+      ctxOcc += countOccurrencesInText(String(paragraphs[i]?.text ?? ''), ctx);
+    }
+    return {
+      text: effectiveNeedle || ctx,
+      context: ctx,
+      occurrence: 1,
+      contextOccurrence: Math.max(1, ctxOcc),
+      inContextOccurrence: 1,
+    };
+  }
+
+  // 같은 줄 안에서 앞뒤 문맥(최대 ~48자) 추출 (줄바꿈을 넘지 않아 한글 RepeatFind와 100% 일치)
+  const lineStart = paraText.lastIndexOf('\n', matchIdx - 1) + 1;
+  const nextNl = paraText.indexOf('\n', matchIdx + effectiveNeedle.length);
+  const lineEnd = nextNl === -1 ? paraText.length : nextNl;
+  const line = paraText.slice(lineStart, lineEnd);
+  const relIdx = matchIdx - lineStart;
+
+  const pad = effectiveNeedle.length <= 6 ? 18 : 14;
+  let cStart = Math.max(0, relIdx - pad);
+  let cEnd = Math.min(line.length, relIdx + effectiveNeedle.length + pad);
+  let context = line.slice(cStart, cEnd).trim();
+  if (context.length > 64) {
+    cStart = Math.max(0, relIdx - 10);
+    cEnd = Math.min(line.length, cStart + 64);
+    context = line.slice(cStart, cEnd).trim();
+  }
+  if (!context.includes(effectiveNeedle)) {
+    context = effectiveNeedle;
+  }
+
+  // 문맥 안에서 대상 문구가 몇 번째 출현인지 계산
+  const ctxRelStart = line.indexOf(context, Math.max(0, cStart - 2));
+  const needleOffsetInCtx = ctxRelStart >= 0 ? Math.max(0, relIdx - ctxRelStart) : context.indexOf(effectiveNeedle);
+  const inContextOccurrence = needleOffsetInCtx > 0
+    ? countOccurrencesInText(context.slice(0, needleOffsetInCtx), effectiveNeedle) + 1
+    : 1;
+
+  // 문서 처음부터 대상 문단까지의 누적 출현 횟수(1-based) 계산
+  let occurrence = 0;
+  let contextOccurrence = 0;
+  for (let i = 0; i < targetIdx; i++) {
+    const t = String(paragraphs[i]?.text ?? '');
+    if (!t) continue;
+    occurrence += countOccurrencesInText(t, effectiveNeedle);
+    if (context && context.length > effectiveNeedle.length) {
+      contextOccurrence += countOccurrencesInText(t, context);
+    }
+  }
+  occurrence += countOccurrencesInText(paraText.slice(0, matchIdx), effectiveNeedle) + 1;
+  if (context && context.length > effectiveNeedle.length) {
+    const ctxAbsStart = lineStart + Math.max(0, ctxRelStart);
+    contextOccurrence += countOccurrencesInText(paraText.slice(0, ctxAbsStart), context) + 1;
+  } else {
+    context = '';
+    contextOccurrence = 1;
+  }
+
+  return {
+    text: effectiveNeedle,
+    context,
+    occurrence: Math.max(1, occurrence),
+    contextOccurrence: Math.max(1, contextOccurrence),
+    inContextOccurrence: Math.max(1, inContextOccurrence),
+  };
 }
 
 const ATTACH_EXT_SET = new Set([
@@ -507,11 +652,70 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
   // 시작 시점에는 아직 연결된 한글 문서가 없으므로 별도 창 모드로 초기화
   writeDockState({ targetHwnd: 0, targetDocName: '' });
 
-  const core = await startCoreServer(cfg);
-  const coreBase = `http://127.0.0.1:${core.port}`;
-  const mcpUrl = `${coreBase}/mcp`;
+  const coreState = {
+    child: null,
+    port: 0,
+    alive: false,
+    restarts: 0,
+    lastError: null,
+    restartingPromise: null,
+    shuttingDown: false,
+  };
 
-  const codex = new CodexWorkerManager({ mcpUrl, token });
+  let codex = null;
+
+  const getCoreBase = () => `http://127.0.0.1:${coreState.port}`;
+  const getMcpUrl = () => `${getCoreBase()}/mcp`;
+
+  function handleCoreExit({ child, code, signal, stderr }) {
+    if (coreState.child !== child) return;
+    coreState.alive = false;
+    if (coreState.shuttingDown) return;
+    const reason = `코어 문서 엔진이 비정상 종료되었습니다 (code=${code ?? 'null'}, signal=${signal ?? 'none'})`;
+    coreState.lastError = stderr ? `${reason}: ${stderr.slice(-240)}` : reason;
+    console.error(`[gateway] ${coreState.lastError}`);
+    // 백그라운드 자동 복구 시도
+    ensureCoreReady().catch((e) => {
+      coreState.lastError = e.message;
+      console.error(`[gateway] 코어 서버 자동 복구 실패: ${e.message}`);
+    });
+  }
+
+  async function bootCore({ isRestart = false } = {}) {
+    const started = await startCoreServer(cfg, { onUnexpectedExit: handleCoreExit });
+    coreState.child = started.child;
+    coreState.port = started.port;
+    coreState.alive = true;
+    coreState.lastError = null;
+    if (isRestart) {
+      coreState.restarts++;
+      console.error(`[gateway] 코어 문서 엔진 자동 복구 완료 (port=${coreState.port}, restarts=${coreState.restarts})`);
+      if (codex) {
+        const wasRunning = codex.status === 'running' || codex.status === 'starting' || Boolean(codex.proc);
+        codex.mcpUrl = getMcpUrl();
+        if (wasRunning) {
+          await codex.stop().catch(() => {});
+          codex.start({ model: codex.model, effort: codex.effort });
+        }
+      }
+    }
+    return started;
+  }
+
+  async function ensureCoreReady() {
+    if (coreState.alive && coreState.port > 0) return;
+    if (coreState.shuttingDown) throw new Error('서버가 종료 중입니다.');
+    if (!coreState.restartingPromise) {
+      coreState.restartingPromise = bootCore({ isRestart: true }).finally(() => {
+        coreState.restartingPromise = null;
+      });
+    }
+    await coreState.restartingPromise;
+  }
+
+  await bootCore({ isRestart: false });
+
+  codex = new CodexWorkerManager({ mcpUrl: getMcpUrl(), token });
   if (autoStartCodex) {
     codex.start({ effort: 'medium' });
   }
@@ -534,13 +738,41 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
   };
 
   async function coreFetch(apiPath, opts = {}) {
+    const { rawResponse = false, _retried = false, ...fetchOpts } = opts;
+    await ensureCoreReady();
     const headers = {
       Authorization: `Bearer ${token}`,
-      ...(opts.headers || {}),
+      ...(fetchOpts.headers || {}),
     };
-    const res = await fetch(`${coreBase}${apiPath}`, { ...opts, headers });
+    let res;
+    try {
+      res = await fetch(`${getCoreBase()}${apiPath}`, { ...fetchOpts, headers });
+    } catch (netErr) {
+      const code = netErr?.cause?.code || netErr?.code || '';
+      const detail = netErr?.cause?.message || netErr?.message || String(netErr);
+      const isConnError = !coreState.alive
+        || ['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET', 'EPIPE'].includes(code);
+      if (!_retried && isConnError && !coreState.shuttingDown) {
+        try {
+          if (code === 'ECONNREFUSED') coreState.alive = false;
+          await ensureCoreReady();
+          return await coreFetch(apiPath, { ...opts, _retried: true });
+        } catch (recoverErr) {
+          const err = new Error(`코어 문서 엔진 연결 실패(${code || detail}) — 자동 복구에도 실패했습니다: ${recoverErr.message}`);
+          err.status = 503;
+          throw err;
+        }
+      }
+      const friendly = code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT'
+        ? `코어 문서 엔진 응답 시간이 초과되었습니다(${code}). 대용량 문서는 처리 시간이 길어질 수 있습니다.`
+        : `코어 문서 엔진 통신 오류(${code || detail}). 잠시 후 다시 시도해 주세요.`;
+      const err = new Error(friendly);
+      err.status = 502;
+      throw err;
+    }
+
     const ct = res.headers.get('content-type') || '';
-    if (opts.rawResponse) {
+    if (rawResponse) {
       if (!res.ok) {
         const msg = await res.text();
         throw new Error(`코어 API 오류 (${res.status}): ${msg}`);
@@ -589,7 +821,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     });
 
   app.get('/api/sidebar/health', (req, res) => {
-    res.json({ ok: true, port, corePort: core.port, mcpUrl });
+    res.json({ ok: true, port, corePort: coreState.port, coreAlive: coreState.alive, mcpUrl: getMcpUrl() });
   });
 
   app.get('/api/sidebar/state', wrap(async (req, res) => {
@@ -606,8 +838,15 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
       hwpError,
       session,
       codex: codex.info(),
+      core: {
+        alive: coreState.alive,
+        port: coreState.port,
+        restarts: coreState.restarts,
+        lastError: coreState.lastError,
+      },
+      exceptions: readExceptions(),
       dock: readDockState(),
-      mcpUrl,
+      mcpUrl: getMcpUrl(),
     });
   }));
 
@@ -662,7 +901,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
   }));
 
   // 테스트/수동 사용을 위해 로컬 .hwpx 파일 직접 업로드도 지원
-  app.post('/api/sidebar/upload-local', express.raw({ type: '*/*', limit: '50mb' }), wrap(async (req, res) => {
+  app.post('/api/sidebar/upload-local', express.raw({ type: '*/*', limit: '200mb' }), wrap(async (req, res) => {
     const fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'document.hwpx'));
     const doc = await coreFetch('/api/docs', {
       method: 'POST',
@@ -709,6 +948,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
         + '- 자료에서 계산·추론·확인이 가능한 내용을 불필요하게 "확인 필요"로 넘기거나 질문(ask)으로 멈추지 마세요. 참고 자료 어디에도 근거가 없고 계산으로도 도출할 수 없는 값에 한해서만 메모 또는 질문으로 확인을 요청하세요.'
       : '';
 
+    const exceptionsBlock = formatExceptionsPromptBlock(readExceptions());
+
     const buildBody = (useTarget) => {
       const reqTarget = useTarget
         ? {
@@ -722,7 +963,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
       const baseInstruction = !useTarget && cleanSelected
         ? `[검토 대상 선택 영역]\n"""\n${cleanSelected}\n"""\n\n위 선택 영역에 대해서만 다음 지시를 수행해 주세요:\n${cleanInstruction}`
         : cleanInstruction;
-      const finalInstruction = `${baseInstruction}${structureRule}`;
+      const finalInstruction = `${baseInstruction}${structureRule}${exceptionsBlock}`;
 
       const body = {
         kind: 'instruct',
@@ -1161,6 +1402,139 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     res.json({ ok: true, result: out });
   }));
 
+  // 선택 제안 묶음 일괄 반영 / 거절 / 다시 열기 (같은 요청은 단일 트랜잭션으로 처리해 대용량 문서도 빠르게 반영)
+  app.post('/api/sidebar/docs/:id/proposals/batch', wrap(async (req, res) => {
+    const id = req.params.id;
+    const action = req.body?.action;
+    if (action !== 'apply' && action !== 'reject' && action !== 'reopen') {
+      return res.status(400).json({ ok: false, error: '일괄 처리는 apply, reject, reopen만 지원합니다.' });
+    }
+    const rawPids = Array.isArray(req.body?.pids) ? req.body.pids : [];
+    const pids = [...new Set(rawPids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!pids.length) {
+      return res.status(400).json({ ok: false, error: '처리할 제안 번호가 없습니다.' });
+    }
+
+    if (action === 'reopen') {
+      let processed = 0;
+      const failed = [];
+      for (const pid of pids) {
+        try {
+          await coreFetch(`/api/docs/${id}/proposals/${pid}/reopen`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          processed++;
+        } catch (e) {
+          failed.push({ pid, error: e.message });
+        }
+      }
+      return res.json({ ok: true, action, requested: pids.length, processed, failed });
+    }
+
+    const allProposals = await coreFetch(`/api/docs/${id}/proposals`);
+    const propByPid = new Map((Array.isArray(allProposals) ? allProposals : []).map((p) => [Number(p.pid), p]));
+    const byRid = new Map();
+    const loosePids = [];
+
+    for (const pid of pids) {
+      const p = propByPid.get(pid);
+      if (!p || p.status !== 'pending') continue;
+      if (p.rid != null) {
+        const rid = Number(p.rid);
+        if (!byRid.has(rid)) byRid.set(rid, []);
+        byRid.get(rid).push(pid);
+      } else {
+        loosePids.push(pid);
+      }
+    }
+
+    let processed = 0;
+    const failed = [];
+
+    for (const [rid, ridPids] of byRid.entries()) {
+      const body = action === 'apply' ? { apply: ridPids } : { reject: ridPids };
+      const out = await coreFetch(`/api/docs/${id}/requests/${rid}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const list = Array.isArray(out?.[action]) ? out[action] : (Array.isArray(out?.results) ? out.results : null);
+      if (list) {
+        for (const item of list) {
+          if (item && item.ok === false) failed.push(item);
+          else processed++;
+        }
+      } else {
+        processed += ridPids.length;
+      }
+    }
+
+    for (const pid of loosePids) {
+      try {
+        await coreFetch(`/api/docs/${id}/proposals/${pid}/${action}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        processed++;
+      } catch (e) {
+        failed.push({ pid, error: e.message });
+      }
+    }
+
+    res.json({ ok: true, action, requested: pids.length, processed, failed });
+  }));
+
+  // 사용자 표기·문법 예외 규칙 조회 / 등록 / 삭제
+  app.get('/api/sidebar/exceptions', (req, res) => {
+    res.json({ ok: true, exceptions: readExceptions() });
+  });
+
+  app.post('/api/sidebar/exceptions', wrap(async (req, res) => {
+    const kind = req.body?.kind === 'pair' ? 'pair' : 'custom';
+    const find = String(req.body?.find ?? '');
+    const replace = String(req.body?.replace ?? '');
+    const note = String(req.body?.note ?? '').trim();
+
+    if (kind === 'pair' && !find) {
+      return res.status(400).json({ ok: false, error: '예외로 등록할 원문 표기가 없습니다.' });
+    }
+    if (kind === 'custom' && !note) {
+      return res.status(400).json({ ok: false, error: '예외 규칙 내용을 입력해 주세요.' });
+    }
+
+    const list = readExceptions();
+    const existing = list.find((r) => (
+      kind === 'pair'
+        ? r.kind === 'pair' && r.find === find && String(r.replace ?? '') === replace
+        : r.kind === 'custom' && r.note === note
+    ));
+    if (existing) {
+      return res.json({ ok: true, rule: existing, existed: true, exceptions: list });
+    }
+
+    const rule = {
+      id: 'exc_' + crypto.randomBytes(6).toString('hex'),
+      kind,
+      ...(kind === 'pair' ? { find, replace } : {}),
+      note,
+      createdAt: new Date().toISOString(),
+    };
+    list.unshift(rule);
+    writeExceptions(list);
+    res.json({ ok: true, rule, existed: false, exceptions: list });
+  }));
+
+  app.delete('/api/sidebar/exceptions/:excId', (req, res) => {
+    const targetId = String(req.params.excId || '');
+    const list = readExceptions();
+    const next = list.filter((r) => r.id !== targetId);
+    writeExceptions(next);
+    res.json({ ok: true, removed: list.length - next.length, exceptions: next });
+  });
+
   // 남은 제안 일괄 반영/거절
   app.post('/api/sidebar/docs/:id/requests/:rid/resolve', wrap(async (req, res) => {
     const out = await coreFetch(`/api/docs/${req.params.id}/requests/${req.params.rid}/resolve`, {
@@ -1179,7 +1553,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     res.json({ ok: true, result: out });
   }));
 
-  // 승인 반영된 HWPX를 한글 문서에 적용 (자동 백업 + 문서 동일성 검증 포함)
+  // 승인 반영된 HWPX를 한글 문서에 적용 (자동 백업 + 문서 동일성 검증 + 반영 위치 자동 이동 포함)
   app.post('/api/sidebar/docs/:id/push-to-hwp', wrap(async (req, res) => {
     const {
       mode = 'replace',
@@ -1187,6 +1561,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
       index = session.instanceIndex,
       skipBackupIfExists = false,
       force = false,
+      locate = null,
     } = req.body || {};
     const safeKind = kind === 'tracked' ? 'tracked' : 'working';
     const resp = await coreFetch(`/api/docs/${req.params.id}/file?kind=${safeKind}`, { rawResponse: true });
@@ -1194,6 +1569,21 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
 
     const outPath = path.join(OUT_DIR, `applied_${req.params.id}_${Date.now()}.hwpx`);
     fs.writeFileSync(outPath, buf);
+
+    let locatePlan = null;
+    if (locate && (locate.text || locate.ref)) {
+      try {
+        const parasPayload = await coreFetch(`/api/docs/${req.params.id}/paragraphs`);
+        const paragraphs = Array.isArray(parasPayload) ? parasPayload : (parasPayload?.paragraphs || []);
+        locatePlan = buildLocatePlanFromParagraphs(paragraphs, { text: locate.text || '', ref: locate.ref || '' });
+        if (!locatePlan.text && !locatePlan.context && locate.altText) {
+          locatePlan = buildLocatePlanFromParagraphs(paragraphs, { text: locate.altText, ref: locate.ref || '' });
+        }
+      } catch {
+        const fallbackText = String(locate.text || locate.altText || '').trim().slice(0, 80);
+        if (fallbackText) locatePlan = { text: fallbackText, context: '', occurrence: 1, contextOccurrence: 1, inContextOccurrence: 1 };
+      }
+    }
 
     const hasExistingBackup = Boolean(
       skipBackupIfExists
@@ -1211,6 +1601,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
       expectedPath: session.sourcePath || '',
       expectedName: session.sourceName || '',
       force: Boolean(force),
+      locate: locatePlan,
     });
 
     if (applied.backupPath) {
@@ -1234,12 +1625,39 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     res.send(buf);
   }));
 
-  // 제안 텍스트로 한글 본문 위치 이동
+  // 제안 텍스트(+문단 ref 기반 문맥·출현 순번)로 한글 본문 정확한 위치 이동 및 하이라이트
   app.post('/api/sidebar/hwp/locate', wrap(async (req, res) => {
-    const { text, index = session.instanceIndex } = req.body || {};
-    if (!String(text || '').trim()) return res.status(400).json({ ok: false, error: '찾을 문장이 없습니다.' });
-    const result = await locateTextInHwp({ text: String(text).trim(), index: Number(index) || 0 });
-    res.json(result);
+    const {
+      text = '',
+      altText = '',
+      ref = '',
+      docId = session.docId,
+      index = session.instanceIndex,
+    } = req.body || {};
+    const primary = String(text || '').trim();
+    const fallback = String(altText || '').trim();
+    const cleanRef = String(ref || '').trim();
+    if (!primary && !fallback && !cleanRef) {
+      return res.status(400).json({ ok: false, error: '찾을 문장이 없습니다.' });
+    }
+
+    let paragraphs = null;
+    if (docId && cleanRef) {
+      try {
+        const parasPayload = await coreFetch(`/api/docs/${docId}/paragraphs`);
+        paragraphs = Array.isArray(parasPayload) ? parasPayload : (parasPayload?.paragraphs || []);
+      } catch {
+        paragraphs = null;
+      }
+    }
+
+    const plan = buildLocatePlanFromParagraphs(paragraphs, { text: primary || fallback, ref: cleanRef });
+    let result = await locateTextInHwp({ ...plan, index: Number(index) || 0 });
+    if (result?.found === false && fallback && fallback !== primary) {
+      const altPlan = buildLocatePlanFromParagraphs(paragraphs, { text: fallback, ref: cleanRef });
+      result = await locateTextInHwp({ ...altPlan, index: Number(index) || 0 });
+    }
+    res.json({ ...result, plan });
   }));
 
   // 보안 모듈 DLL 등록
@@ -1288,15 +1706,25 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
   });
 
   async function shutdown() {
+    coreState.shuttingDown = true;
     await codex.stop();
     await stopHwpBridge();
-    try { core.child.kill(); } catch {}
+    try { coreState.child?.kill(); } catch {}
     server.closeIdleConnections?.();
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
   }
 
-  return { server, port, corePort: core.port, mcpUrl, token, codex, shutdown, dockStatePath: DOCK_STATE_PATH };
+  return {
+    server,
+    port,
+    get corePort() { return coreState.port; },
+    get mcpUrl() { return getMcpUrl(); },
+    token,
+    codex,
+    shutdown,
+    dockStatePath: DOCK_STATE_PATH,
+  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

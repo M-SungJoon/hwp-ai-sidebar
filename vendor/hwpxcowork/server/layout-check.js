@@ -82,16 +82,45 @@ export class LayoutChecker {
     return this.tighten({ bytes }, { waitMs, timeoutMs, kind: 'paraPages' });
   }
 
+  _estimateTooBig(job) {
+    const max = this.opts.maxBytes;
+    if (!max || max <= 0) return false;
+    if (job.kind === 'tighten' || job.kind === 'paraPages') {
+      const len = job.input?.bytes?.byteLength ?? 0;
+      return len > max;
+    }
+    let total = 0;
+    for (const d of job.docs || []) {
+      let sz = 0;
+      if (d?.bytes) sz = d.bytes.byteLength || 0;
+      else if (d?.file) { try { sz = fs.statSync(d.file).size; } catch { sz = 0; } }
+      if (sz > max) return true;
+      total += sz;
+    }
+    return total > max * 1.5;
+  }
+
   _pumpEstimate() {
     const job = this.urgent.shift();
+    if (this._estimateTooBig(job)) {
+      this._finishEstimate(job, { ok: false, skipped: true, reason: 'too-big' });
+      return setImmediate(() => this._pump());
+    }
     const w = this.worker || this._spawn();
     const n = ++this.seq;
     this.running = { n, job, w, timer: setTimeout(() => this._timeout(n), job.timeoutMs) };
     this.running.timer.unref?.();
-    if (job.kind === 'tighten' || job.kind === 'paraPages') { w.postMessage({ job: n, kind: job.kind, ...job.input }); return; }
-    // 바이트는 복사해 보낸다(넘기면 — transfer — 호출자의 버퍼가 비게 된다)
-    // ops·covered(2026-11-17 server/page-estimate.js — 큰 문서의 구조 op 반영·가려진 쪽)는 그대로 넘긴다, sparsePlan(2026-12-11 새로 생긴 거의 빈 쪽을 당기는 안 — layout-worker.js sparsePlans)도
-    w.postMessage({ job: n, kind: 'pages', sparseBelow: job.sparseBelow ?? null, docs: job.docs.map((d) => ({ ...(d.file ? { file: d.file } : { bytes: d.bytes }), ...(d.ops ? { ops: d.ops } : {}), ...(d.covered ? { covered: true } : {}), ...(d.sparsePlan ? { sparsePlan: d.sparsePlan } : {}) })) });
+    try {
+      if (job.kind === 'tighten' || job.kind === 'paraPages') { w.postMessage({ job: n, kind: job.kind, ...job.input }); return; }
+      // 바이트는 복사해 보낸다(넘기면 — transfer — 호출자의 버퍼가 비게 된다)
+      // ops·covered(2026-11-17 server/page-estimate.js — 큰 문서의 구조 op 반영·가려진 쪽)는 그대로 넘긴다, sparsePlan(2026-12-11 새로 생긴 거의 빈 쪽을 당기는 안 — layout-worker.js sparsePlans)도
+      w.postMessage({ job: n, kind: 'pages', sparseBelow: job.sparseBelow ?? null, docs: job.docs.map((d) => ({ ...(d.file ? { file: d.file } : { bytes: d.bytes }), ...(d.ops ? { ops: d.ops } : {}), ...(d.covered ? { covered: true } : {}), ...(d.sparsePlan ? { sparsePlan: d.sparsePlan } : {}) })) });
+    } catch (e) {
+      clearTimeout(this.running.timer);
+      this.running = null;
+      this._finishEstimate(job, { ok: false, reason: 'worker', error: String(e?.message || e).slice(0, 200) });
+      setImmediate(() => this._pump());
+    }
   }
 
   _finishEstimate(job, m) {
@@ -129,7 +158,15 @@ export class LayoutChecker {
     const n = ++this.seq;
     this.running = { n, job, w, timer: setTimeout(() => this._timeout(n), this.opts.timeoutMs) };
     this.running.timer.unref?.();
-    w.postMessage({ job: n, id: job.key, file: job.file, beforeFile: job.beforeFile, version: job.version, beforeVersion: job.beforeVersion, positions: job.positions || [] });
+    try {
+      w.postMessage({ job: n, id: job.key, file: job.file, beforeFile: job.beforeFile, version: job.version, beforeVersion: job.beforeVersion, positions: job.positions || [] });
+    } catch (e) {
+      clearTimeout(this.running.timer);
+      this.running = null;
+      this.stats.failed++;
+      this._deliver(job, { ok: false, reason: 'worker', error: String(e?.message || e).slice(0, 200) });
+      setImmediate(() => this._pump());
+    }
   }
 
   _onMessage(w, m) {
@@ -240,7 +277,7 @@ export function enqueueLayoutCheck(service, ctx) {
         // 같은 요청의 바로 앞 조판 확인 줄과 글이 같고 경고·실패가 없으면 남기지 않는다(2026-11-17: 커밋마다 한 줄이라 한 요청에
         // '조판 확인 · 1쪽'이 다섯 번 남기도 했다 — 쪽 수·바뀐 쪽·주소가 달라지거나 경고가 있으면 그대로 남긴다)
         const prev = service.activity?.list?.(id, rid)?.filter((x) => x.tool === 'layout_check').at(-1);
-        if (prev && prev.label === label && prev.ok && result?.ok && !warning) continue;
+        if (prev && prev.label === label && ((prev.ok && result?.ok && !warning) || (result?.skipped && !warning))) continue;
         const row = service.activity?.add(id, rid, { tool: 'layout_check', label, ok: !!result?.ok && !warning });
         if (row) hub?.broadcast(id, { type: 'activity', rid, item: row });
         if (warning && r.status !== 'done' && r.status !== 'cancelled') noteMap(store).set(`${id}\u0000${rid}`, warning);

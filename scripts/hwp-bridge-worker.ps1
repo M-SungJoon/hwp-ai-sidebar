@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$CliArgs
 )
@@ -824,6 +824,26 @@ namespace HwpAiSidebar
                             "\uD55C\uAE00 \uBB38\uC11C\uC5D0 \uC218\uC815\uBCF8\uC744 \uC0BD\uC785\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4(\uBCF4\uC548 \uC2B9\uC778 \uAC70\uBD80 \uB610\uB294 \uD30C\uC77C \uC624\uB958). \uAE30\uC874 \uBCF8\uBB38\uC744 \uB418\uB3CC\uB838\uC2B5\uB2C8\uB2E4."
                         );
                     }
+                }
+
+                // 반영 직후 수정한 위치로 바로 이동해 하이라이트 표시
+                bool located = false;
+                string locateText = opts.ContainsKey("locate-text") ? (opts["locate-text"] ?? "").Trim() : "";
+                string locateContext = opts.ContainsKey("locate-context") ? (opts["locate-context"] ?? "").Trim() : "";
+                int locateOcc = 1;
+                int locateCtxOcc = 1;
+                int locateInCtxOcc = 1;
+                if (opts.ContainsKey("locate-occurrence")) int.TryParse(opts["locate-occurrence"], out locateOcc);
+                if (opts.ContainsKey("locate-context-occurrence")) int.TryParse(opts["locate-context-occurrence"], out locateCtxOcc);
+                if (opts.ContainsKey("locate-in-context-occurrence")) int.TryParse(opts["locate-in-context-occurrence"], out locateInCtxOcc);
+
+                if (!string.IsNullOrEmpty(locateText) || !string.IsNullOrEmpty(locateContext))
+                {
+                    string matchedNeedle;
+                    located = LocateInHwp(hwp, locateText, locateContext, locateOcc, locateCtxOcc, locateInCtxOcc, true, out matchedNeedle);
+                }
+                else if (mode != "reload")
+                {
                     try { hwp.Run("MoveDocBegin"); } catch { }
                 }
 
@@ -832,7 +852,8 @@ namespace HwpAiSidebar
                     { "ok", true },
                     { "mode", mode },
                     { "backupPath", backupPath },
-                    { "appliedPath", appliedPath }
+                    { "appliedPath", appliedPath },
+                    { "located", located }
                 };
             }
             finally
@@ -900,59 +921,183 @@ namespace HwpAiSidebar
             return list;
         }
 
-        private static Dictionary<string, object> CmdLocate(Dictionary<string, string> opts)
+        private static bool ExecRepeatFind(dynamic hwp, string searchText, int direction)
         {
-            if (!opts.ContainsKey("text") || string.IsNullOrWhiteSpace(opts["text"]))
-                throw new ArgumentException("--text <snippet> \uC635\uC158\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");
-
-            string needle = opts["text"].Trim();
-            var candidates = BuildLocateCandidates(needle);
-
-            List<RotHwp> allItems = null;
+            if (string.IsNullOrEmpty(searchText)) return false;
             try
             {
-                var item = SelectInstance(opts, out allItems);
-                dynamic hwp = item.Hwp;
-
-                try { hwp.Run("Cancel"); } catch { }
-                try { hwp.Run("MoveDocBegin"); } catch { }
-
                 dynamic act = hwp.HAction;
                 dynamic pset = hwp.HParameterSet.HFindReplace;
+                act.GetDefault("RepeatFind", pset.HSet);
+                pset.FindString = searchText;
+                try { pset.Direction = direction; } catch { }
+                try { pset.IgnoreMessage = 1; } catch { }
+                try { pset.MatchCase = 0; } catch { }
+                try { pset.WholeWordOnly = 0; } catch { }
+                try { pset.SeveralWords = 0; } catch { }
+                try { pset.FindType = 1; } catch { }
+                try { pset.FindRegExp = 0; } catch { }
+                try { pset.AutoSpell = 0; } catch { }
+                return Convert.ToBoolean(act.Execute("RepeatFind", pset.HSet));
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
-                bool found = false;
-                string matchedNeedle = needle;
+        private static bool FindNthForward(dynamic hwp, string searchText, int nth, out int matchedSteps)
+        {
+            matchedSteps = 0;
+            if (string.IsNullOrEmpty(searchText)) return false;
+            int target = nth < 1 ? 1 : nth;
 
-                foreach (string cand in candidates)
+            try { hwp.Run("Cancel"); } catch { }
+            try { hwp.Run("MoveDocBegin"); } catch { }
+
+            int prevSL = -1, prevSP = -1, prevSPos = -1;
+            int prevEL = -1, prevEP = -1, prevEPos = -1;
+            bool anyFound = false;
+
+            for (int step = 1; step <= target; step++)
+            {
+                bool ok = ExecRepeatFind(hwp, searchText, 0);
+                if (!ok)
+                {
+                    // 첫 시도에서 Direction=0(아래로)으로 못 찾으면 Direction=2(전체) 폴백
+                    if (step == 1)
+                    {
+                        ok = ExecRepeatFind(hwp, searchText, 2);
+                    }
+                    if (!ok) break;
+                }
+
+                int sL, sP, sPos, eL, eP, ePos, selMode;
+                bool hasSel = TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode);
+
+                // 같은 위치에서 제자리걸음한 경우 선택 끝으로 커서를 옮긴 뒤 한 번 더 앞으로 탐색
+                if (step > 1 && hasSel && sL == prevSL && sP == prevSP && sPos == prevSPos)
                 {
                     try { hwp.Run("Cancel"); } catch { }
-                    try { hwp.Run("MoveDocBegin"); } catch { }
+                    try { hwp.SetPos(prevEL, prevEP, prevEPos); } catch { }
+                    if (!ExecRepeatFind(hwp, searchText, 0)) break;
+                    hasSel = TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode);
+                    if (hasSel && sL == prevSL && sP == prevSP && sPos == prevSPos) break;
+                }
 
-                    act.GetDefault("RepeatFind", pset.HSet);
-                    pset.FindString = cand;
-                    try { pset.Direction = 2; } catch { }
-                    try { pset.IgnoreMessage = 1; } catch { }
-                    try { pset.MatchCase = 0; } catch { }
-                    try { pset.WholeWordOnly = 0; } catch { }
-                    try { pset.SeveralWords = 0; } catch { }
-                    try { pset.FindType = 1; } catch { }
+                anyFound = true;
+                matchedSteps = step;
+                if (hasSel)
+                {
+                    prevSL = sL; prevSP = sP; prevSPos = sPos;
+                    prevEL = eL; prevEP = eP; prevEPos = ePos;
+                }
+            }
 
-                    try
+            if (anyFound && matchedSteps < target && matchedSteps > 0)
+            {
+                // 목표 횟수보다 적게 존재하면 마지막으로 찾은 위치에 다시 하이라이트
+                int dummy;
+                return FindNthForward(hwp, searchText, matchedSteps, out dummy);
+            }
+            return anyFound;
+        }
+
+        private static bool LocateInHwp(
+            dynamic hwp,
+            string rawNeedle,
+            string rawContext,
+            int occurrence,
+            int contextOccurrence,
+            int inContextOccurrence,
+            bool focusWindow,
+            out string matchedNeedle
+        )
+        {
+            string needle = (rawNeedle ?? "").Trim();
+            string context = (rawContext ?? "").Trim();
+            matchedNeedle = !string.IsNullOrEmpty(needle) ? needle : context;
+            int targetOcc = occurrence < 1 ? 1 : occurrence;
+            int targetCtxOcc = contextOccurrence < 1 ? 1 : contextOccurrence;
+            int targetInCtxOcc = inContextOccurrence < 1 ? 1 : inContextOccurrence;
+
+            bool found = false;
+
+            // 1) 문맥(context)이 있으면 먼저 정확한 N번째 문맥으로 이동한 뒤, 그 안의 대상 문구를 하이라이트
+            if (!string.IsNullOrEmpty(context) && (string.IsNullOrEmpty(needle) || context.Length > needle.Length))
+            {
+                var ctxCandidates = BuildLocateCandidates(context);
+                foreach (string ctxCand in ctxCandidates)
+                {
+                    if (!string.IsNullOrEmpty(needle) && ctxCand.Length <= needle.Length) continue;
+                    int steps;
+                    if (!FindNthForward(hwp, ctxCand, targetCtxOcc, out steps)) continue;
+
+                    found = true;
+                    matchedNeedle = ctxCand;
+
+                    // 문맥이 찾아졌으면 그 시작 위치에서 실제 대상 문구(needle)만 정확히 하이라이트
+                    if (!string.IsNullOrEmpty(needle))
                     {
-                        found = Convert.ToBoolean(act.Execute("RepeatFind", pset.HSet));
+                        int cSL, cSP, cSPos, cEL, cEP, cEPos, cMode;
+                        if (TryGetSelectionRange(hwp, out cSL, out cSP, out cSPos, out cEL, out cEP, out cEPos, out cMode))
+                        {
+                            bool refined = false;
+                            var needleCands = BuildLocateCandidates(needle);
+                            foreach (string nCand in needleCands)
+                            {
+                                try { hwp.Run("Cancel"); } catch { }
+                                try { hwp.SetPos(cSL, cSP, cSPos); } catch { }
+
+                                bool stepOk = true;
+                                int nSL = -1, nSP = -1, nSPos = -1, nEL = -1, nEP = -1, nEPos = -1, nMode = 0;
+                                for (int k = 1; k <= targetInCtxOcc; k++)
+                                {
+                                    if (!ExecRepeatFind(hwp, nCand, 0))
+                                    {
+                                        stepOk = false;
+                                        break;
+                                    }
+                                    TryGetSelectionRange(hwp, out nSL, out nSP, out nSPos, out nEL, out nEP, out nEPos, out nMode);
+                                }
+                                // 대상 문구가 같은 문단/리스트 안에서 잡혔을 때만 정밀 하이라이트 채택
+                                if (stepOk && nSL == cSL && nSP == cSP)
+                                {
+                                    refined = true;
+                                    matchedNeedle = nCand;
+                                    break;
+                                }
+                            }
+                            if (!refined)
+                            {
+                                // 정밀 하이라이트가 어긋나면 문맥 전체를 다시 하이라이트 유지
+                                int restoreSteps;
+                                FindNthForward(hwp, ctxCand, steps > 0 ? steps : targetCtxOcc, out restoreSteps);
+                            }
+                        }
                     }
-                    catch
-                    {
-                        found = false;
-                    }
+                    break;
+                }
+            }
 
-                    if (found)
+            // 2) 문맥 탐색이 없거나 실패한 경우, 대상 문구의 정확한 N번째 출현 위치로 이동
+            if (!found && !string.IsNullOrEmpty(needle))
+            {
+                var candidates = BuildLocateCandidates(needle);
+                foreach (string cand in candidates)
+                {
+                    int steps;
+                    if (FindNthForward(hwp, cand, targetOcc, out steps))
                     {
+                        found = true;
                         matchedNeedle = cand;
                         break;
                     }
                 }
+            }
 
+            if (focusWindow)
+            {
                 long hwnd = SafeHwnd(hwp);
                 if (hwnd != 0)
                 {
@@ -960,6 +1105,33 @@ namespace HwpAiSidebar
                     if (IsIconic(ptr)) ShowWindow(ptr, SW_RESTORE);
                     SetForegroundWindow(ptr);
                 }
+            }
+
+            return found;
+        }
+
+        private static Dictionary<string, object> CmdLocate(Dictionary<string, string> opts)
+        {
+            string needle = opts.ContainsKey("text") ? (opts["text"] ?? "").Trim() : "";
+            string context = opts.ContainsKey("context") ? (opts["context"] ?? "").Trim() : "";
+            if (string.IsNullOrEmpty(needle) && string.IsNullOrEmpty(context))
+                throw new ArgumentException("--text <snippet> \uC635\uC158\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");
+
+            int occurrence = 1;
+            int contextOccurrence = 1;
+            int inContextOccurrence = 1;
+            if (opts.ContainsKey("occurrence")) int.TryParse(opts["occurrence"], out occurrence);
+            if (opts.ContainsKey("context-occurrence")) int.TryParse(opts["context-occurrence"], out contextOccurrence);
+            if (opts.ContainsKey("in-context-occurrence")) int.TryParse(opts["in-context-occurrence"], out inContextOccurrence);
+
+            List<RotHwp> allItems = null;
+            try
+            {
+                var item = SelectInstance(opts, out allItems);
+                dynamic hwp = item.Hwp;
+
+                string matchedNeedle;
+                bool found = LocateInHwp(hwp, needle, context, occurrence, contextOccurrence, inContextOccurrence, true, out matchedNeedle);
 
                 return new Dictionary<string, object>
                 {

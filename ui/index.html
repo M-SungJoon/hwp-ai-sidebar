@@ -98,11 +98,7 @@
         </div>
       </div>
 
-      <div class="sync-options">
-        <label class="checkbox-inline">
-          <input type="checkbox" id="saveFirstCheck" />
-          <span>불러오기 전 자동 저장</span>
-        </label>
+      <div class="sync-options" id="syncOptionsRow">
         <div class="sync-right">
           <button type="button" class="link-btn" id="refreshHwpBtn">창 다시 찾기</button>
           <span class="sep" aria-hidden="true">·</span>
@@ -135,7 +131,7 @@
         </div>
         <div class="help-item">
           <div class="setting-title">단축키</div>
-          <p class="help-text"><code>Ctrl+Enter</code> 검토 요청 또는 제안 수정 저장 · <code>Esc</code> 수정 취소 및 열린 패널 닫기</p>
+          <p class="help-text"><code>/</code> 제안 검색 · <code>J</code>/<code>K</code> 카드 이동 · <code>X</code> 체크 선택 · <code>Enter</code> 한글 위치 보기 · <code>Ctrl+Enter</code> 검토 요청/수정 저장 · <code>Esc</code> 닫기</p>
         </div>
       </div>
     </section>
@@ -188,6 +184,21 @@
         </div>
 
         <div class="setting-group">
+          <div class="setting-title">문서 불러오기 옵션</div>
+          <div class="setting-sync-row">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="saveFirstCheck" />
+              <span>불러오기 전 자동 저장</span>
+            </label>
+            <div class="sync-right">
+              <button type="button" class="link-btn" id="settingsRefreshHwpBtn">창 다시 찾기</button>
+              <span class="sep" aria-hidden="true">·</span>
+              <button type="button" class="link-btn" id="settingsManualFileBtn">.hwpx 직접 열기</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-group">
           <div class="setting-title">한글 파일접근 보안 모듈</div>
           <div class="hint" id="securityModuleHint">상태 확인 중...</div>
           <div class="form-row">
@@ -196,6 +207,31 @@
             <button type="button" class="btn btn-sm btn-secondary" id="registerDllBtn">등록</button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- 표기·문법 예외 규칙 드로어 -->
+    <section class="drawer hidden" id="exceptionsDrawer" aria-label="표기 및 문법 예외 규칙 관리">
+      <div class="drawer-header">
+        <strong>표기·문법 예외 규칙</strong>
+        <button type="button" class="icon-btn" id="closeExceptionsBtn" aria-label="예외 규칙 닫기">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="drawer-body">
+        <p class="help-text exception-intro">의도적으로 작성한 표기나 문법을 예외로 등록하면 현재 일치 제안을 제외하고, 다음 AI 검토에서도 수정 제안하지 않습니다.</p>
+        <div class="form-row exception-add-row">
+          <label class="sr-only" for="exceptionCustomInput">예외 규칙 직접 입력</label>
+          <input type="text" id="exceptionCustomInput" placeholder="예: 전각 물결표(～) 유지, 단위 ㎧ 그대로 사용" />
+          <button type="button" class="btn btn-sm btn-primary" id="addExceptionBtn">추가</button>
+        </div>
+        <div class="banner banner-warn banner-compact hidden" id="exceptionMatchBanner" role="status">
+          <div class="banner-body" id="exceptionMatchText"></div>
+          <div class="banner-actions">
+            <button type="button" class="btn btn-xs btn-secondary" id="applyExceptionsToPendingBtn">일괄 제외</button>
+          </div>
+        </div>
+        <div class="exception-list" id="exceptionList"></div>
       </div>
     </section>
 
@@ -323,10 +359,13 @@
           ></textarea>
           <div class="field-error hidden" id="instructionError" role="alert"></div>
           <div class="prompt-options">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="preserveStructureCheck" />
-              <span>본문 문장 구성 유지</span>
-            </label>
+            <div class="prompt-options-row">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="preserveStructureCheck" />
+                <span>본문 문장 구성 유지</span>
+              </label>
+              <button type="button" class="link-btn" id="openExceptionsFromComposerBtn">예외 규칙 (<span id="composerExceptionCount">0</span>)</button>
+            </div>
             <span class="option-caption">문장 틀·문단은 유지하고 단어·수치·오탈자만 최소 교정</span>
           </div>
           <div class="inline-hint hidden" id="reviewReasonHint"></div>
@@ -349,6 +388,7 @@
           </div>
         </div>
         <div class="inline-confirm hidden" id="cancelReqConfirm" role="region" aria-label="검토 취소 확인"></div>
+        <div class="inline-hint hidden" id="reqStaleHint" role="status"></div>
         <div class="activity-list" id="activityList"></div>
 
         <!-- AI 질문(ask) 응답 폼 -->
@@ -380,24 +420,61 @@
 
       <!-- 제안 목록 영역 -->
       <section class="proposals-section" aria-label="수정 제안 및 검토 메모">
-        <div class="tabs-bar">
-          <div class="tabs" id="filterTabs" role="tablist" aria-label="제안 상태 탭">
-            <button type="button" class="tab active" id="tabPending" role="tab" aria-selected="true" aria-controls="proposalList" tabindex="0" data-filter="pending">대기 <span id="cntPending">0</span></button>
-            <button type="button" class="tab" id="tabApplied" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="applied">반영 <span id="cntApplied">0</span></button>
-            <button type="button" class="tab" id="tabRejected" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="rejected">거절 <span id="cntRejected">0</span></button>
-            <button type="button" class="tab" id="tabMemos" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="memos">메모 <span id="cntMemos">0</span></button>
+        <div class="proposals-sticky-head" id="proposalsStickyHead">
+          <div class="tabs-bar">
+            <div class="tabs" id="filterTabs" role="tablist" aria-label="제안 상태 탭">
+              <button type="button" class="tab active" id="tabPending" role="tab" aria-selected="true" aria-controls="proposalList" tabindex="0" data-filter="pending">대기 <span id="cntPending">0</span></button>
+              <button type="button" class="tab" id="tabApplied" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="applied">반영 <span id="cntApplied">0</span></button>
+              <button type="button" class="tab" id="tabRejected" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="rejected">거절 <span id="cntRejected">0</span></button>
+              <button type="button" class="tab" id="tabMemos" role="tab" aria-selected="false" aria-controls="proposalList" tabindex="-1" data-filter="memos">메모 <span id="cntMemos">0</span></button>
+            </div>
+            <div class="bulk-actions hidden" id="bulkActions">
+              <button type="button" class="btn btn-xs btn-success" id="applyAllBtn">모두 반영</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="rejectAllBtn">모두 거절</button>
+            </div>
+            <div class="bulk-actions hidden" id="memoBulkActions">
+              <button type="button" class="btn btn-xs btn-danger-ghost" id="deleteAllMemosBtn">메모 모두 삭제</button>
+            </div>
           </div>
-          <div class="bulk-actions hidden" id="bulkActions">
-            <button type="button" class="btn btn-xs btn-success" id="applyAllBtn">모두 반영</button>
-            <button type="button" class="btn btn-xs btn-ghost" id="rejectAllBtn">모두 거절</button>
-          </div>
-          <div class="bulk-actions hidden" id="memoBulkActions">
-            <button type="button" class="btn btn-xs btn-danger-ghost" id="deleteAllMemosBtn">메모 모두 삭제</button>
-          </div>
-        </div>
 
-        <!-- 인라인 일괄 반영/거절/메모 삭제 확인 바 -->
-        <div class="inline-confirm hidden" id="bulkConfirmBar" role="region" aria-label="일괄 작업 확인"></div>
+          <!-- 제안 검색 · 동일 수정 묶기 · 예외 규칙 도구 바 -->
+          <div class="proposal-toolbar hidden" id="proposalToolbar">
+            <div class="proposal-toolbar-controls">
+              <label class="checkbox-inline select-all-inline hidden" id="selectAllWrap" title="현재 표시된 대기 제안을 모두 선택하거나 해제합니다">
+                <input type="checkbox" id="selectAllVisibleCb" />
+                <span>전체 선택</span>
+              </label>
+              <button type="button" class="btn btn-xs btn-secondary group-toggle-btn hidden" id="groupDuplicatesBtn" aria-pressed="true" title="동일한 수정 제안을 하나의 카드로 묶어 표시합니다">묶음</button>
+              <button type="button" class="btn btn-xs btn-secondary" id="openExceptionsBtn" aria-expanded="false" aria-controls="exceptionsDrawer" title="표기·문법 예외 규칙 관리">예외 <span id="toolbarExceptionCount">0</span></button>
+              <button type="button" class="icon-btn icon-btn-toolbar" id="toggleSearchBtn" aria-label="제안 검색 열기 또는 닫기" aria-expanded="false" aria-controls="proposalSearchWrap" title="제안 검색 (/)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              </button>
+              <span class="hint proposal-count-info" id="proposalCountInfo"></span>
+            </div>
+            <div class="proposal-search-wrap hidden" id="proposalSearchWrap">
+              <label class="sr-only" for="proposalSearchInput">제안 목록 검색</label>
+              <input type="text" id="proposalSearchInput" placeholder="검색 (문구·문단·#번호 · Esc 닫기)" autocomplete="off" />
+              <button type="button" class="search-clear-btn hidden" id="clearProposalSearchBtn" aria-label="검색어 지우기">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 체크한 제안 일괄 반영/거절 바 -->
+          <div class="selection-action-bar hidden" id="selectionActionBar" role="region" aria-label="선택한 제안 일괄 작업">
+            <div class="selection-action-left">
+              <strong class="selection-action-count" id="selectionActionCount">0건 선택됨</strong>
+              <button type="button" class="link-btn" id="clearSelectedPidsBtn">선택 해제</button>
+            </div>
+            <div class="selection-action-right">
+              <button type="button" class="btn btn-xs btn-ghost" id="rejectSelectedBtn">선택 거절</button>
+              <button type="button" class="btn btn-xs btn-success" id="applySelectedBtn">선택 반영</button>
+            </div>
+          </div>
+
+          <!-- 인라인 일괄 반영/거절/메모 삭제 확인 바 -->
+          <div class="inline-confirm hidden" id="bulkConfirmBar" role="region" aria-label="일괄 작업 확인"></div>
+        </div>
 
         <div id="proposalList" class="proposal-list" role="tabpanel" aria-labelledby="tabPending">
           <div class="empty-state onboarding-state">
@@ -428,9 +505,15 @@
     <div id="statusAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
     <!-- 하단 한글 반영 옵션 바 + 푸터 상단 앵커 토스트 -->
-    <div class="footer-wrap">
+    <div class="footer-wrap" id="footerWrap">
+      <button type="button" class="scroll-top-btn hidden" id="scrollTopBtn" aria-label="목록 맨 위로 이동" title="맨 위로 이동">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
+        <span>맨 위로</span>
+      </button>
+
       <div class="alert hidden" id="alertBox" role="status" aria-live="polite" aria-atomic="true">
         <div class="alert-text" id="alertText"></div>
+        <button type="button" class="btn btn-xs btn-secondary alert-action hidden" id="alertActionBtn"></button>
         <button type="button" class="alert-close" id="alertCloseBtn" aria-label="알림 닫기">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
