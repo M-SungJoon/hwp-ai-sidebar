@@ -1,0 +1,186 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WORKER_PS1 = path.join(ROOT, 'scripts', 'hwp-bridge-worker.ps1');
+
+let workerProc = null;
+let readyPromise = null;
+let nextId = 1;
+const pending = new Map();
+let stderrTail = '';
+
+function failAllPending(err) {
+  for (const [, entry] of pending) {
+    clearTimeout(entry.timer);
+    entry.reject(err);
+  }
+  pending.clear();
+}
+
+function startWorker() {
+  if (readyPromise && workerProc && !workerProc.killed) {
+    return readyPromise;
+  }
+
+  if (!fs.existsSync(WORKER_PS1)) {
+    return Promise.reject(new Error('scripts/hwp-bridge-worker.ps1 파일이 없습니다.'));
+  }
+
+  stderrTail = '';
+  const child = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', WORKER_PS1, '--stdio'],
+    {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    }
+  );
+  workerProc = child;
+
+  readyPromise = new Promise((resolve, reject) => {
+    let isReady = false;
+    const bootTimer = setTimeout(() => {
+      if (!isReady) {
+        try { child.kill(); } catch {}
+        reject(new Error(`한글 브리지 워커 초기화 시간 초과${stderrTail ? `: ${stderrTail.trim()}` : ''}`));
+      }
+    }, 20_000);
+
+    const rl = readline.createInterface({ input: child.stdout });
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg;
+      try {
+        msg = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+
+      if (!isReady && msg.ready) {
+        isReady = true;
+        clearTimeout(bootTimer);
+        resolve(child);
+        return;
+      }
+
+      if (msg.id != null && pending.has(msg.id)) {
+        const entry = pending.get(msg.id);
+        pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        const res = msg.result;
+        if (!res || res.ok === false) {
+          entry.reject(new Error(res?.error || '한글 브리지 호출 실패'));
+        } else {
+          entry.resolve(res);
+        }
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderrTail = (stderrTail + String(chunk)).slice(-2000);
+    });
+
+    child.on('error', (err) => {
+      clearTimeout(bootTimer);
+      if (workerProc === child) {
+        workerProc = null;
+        readyPromise = null;
+      }
+      const wrapped = new Error(`한글 브리지 워커 실행 오류: ${err.message}`);
+      if (!isReady) reject(wrapped);
+      failAllPending(wrapped);
+    });
+
+    child.on('exit', (code) => {
+      clearTimeout(bootTimer);
+      rl.close();
+      if (workerProc === child) {
+        workerProc = null;
+        readyPromise = null;
+      }
+      const detail = stderrTail.trim();
+      const err = new Error(`한글 브리지 워커가 종료되었습니다 (code=${code ?? 'null'})${detail ? `: ${detail}` : ''}`);
+      if (!isReady) reject(err);
+      failAllPending(err);
+    });
+  });
+
+  return readyPromise;
+}
+
+async function runBridge(cmd, opts = {}, timeoutMs = 45_000) {
+  const child = await startWorker();
+  const id = nextId++;
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`한글 브리지 요청 시간 초과 (${cmd})`));
+    }, timeoutMs);
+
+    pending.set(id, { resolve, reject, timer });
+
+    try {
+      child.stdin.write(`${JSON.stringify({ id, cmd, opts })}\n`, 'utf8');
+    } catch (err) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(new Error(`한글 브리지 전송 오류: ${err.message}`));
+    }
+  });
+}
+
+export async function stopHwpBridge() {
+  const child = workerProc;
+  workerProc = null;
+  readyPromise = null;
+  if (!child || child.killed) return;
+  try {
+    child.stdin.write(`${JSON.stringify({ id: 0, cmd: 'exit' })}\n`, 'utf8');
+    child.stdin.end();
+  } catch {}
+  await new Promise((resolve) => {
+    const t = setTimeout(() => {
+      try { child.kill(); } catch {}
+      resolve();
+    }, 1500);
+    child.once('exit', () => {
+      clearTimeout(t);
+      resolve();
+    });
+  });
+}
+
+export async function getHwpStatus() {
+  return runBridge('status', {}, 15_000);
+}
+
+export async function snapshotHwpDocument({ outPath, index = 0, saveFirst = false }) {
+  const opts = { out: outPath, index: String(index) };
+  if (saveFirst) opts['save-first'] = 'true';
+  return runBridge('snapshot', opts, 60_000);
+}
+
+export async function applyHwpxToHwp({ inPath, index = 0, mode = 'replace', backupDir, skipBackup = false }) {
+  const opts = { in: inPath, index: String(index), mode };
+  if (backupDir) opts['backup-dir'] = backupDir;
+  if (skipBackup) opts['skip-backup'] = 'true';
+  return runBridge('apply', opts, 60_000);
+}
+
+export async function locateTextInHwp({ text, index = 0 }) {
+  return runBridge('locate', { text, index: String(index) }, 15_000);
+}
+
+export async function getHwpSelection({ index = 0 } = {}) {
+  return runBridge('selection', { index: String(index) }, 15_000);
+}
+
+export async function registerSecurityModule({ dllPath, name = 'HwpAiSidebarFilePathCheck' }) {
+  return runBridge('register-module', { dll: dllPath, name }, 15_000);
+}

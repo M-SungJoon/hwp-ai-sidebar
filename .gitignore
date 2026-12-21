@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Runtime data (documents, snapshots, backups, Edge profile, local config token)
+data/
+logs/
+vendor/hwpxcowork/logs/
+
+# Built native binaries
+bin/*.exe
+
+# Local tooling / OS files
+.impeccable/
+.DS_Store
+Thumbs.db
+*.log

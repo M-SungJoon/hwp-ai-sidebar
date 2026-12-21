@@ -1,0 +1,480 @@
+﻿param(
+  [string]$Url = 'http://127.0.0.1:18787/',
+  [string]$StateFile = '',
+  [string]$ProfileDir = '',
+  [int]$Width = 440
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+$cs = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace HwpAiSidebar
+{
+    public static class HwpDockerHost
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        private const uint GW_OWNER = 4;
+        private const int GWL_STYLE = -16;
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_MAXIMIZEBOX = 0x00010000;
+        private const int WS_THICKFRAME = 0x00040000;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_SHOWWINDOW = 0x0040;
+        private const int SW_MAXIMIZE = 3;
+        private const int SW_MINIMIZE = 6;
+        private const int SW_RESTORE = 9;
+
+        private sealed class DockConfig
+        {
+            public bool enabled = true;
+            public string side = "right";
+            public int width = 440;
+        }
+
+        public static int Run(string url, string stateFile, string profileDir, int width)
+        {
+            if (string.IsNullOrWhiteSpace(url)) url = "http://127.0.0.1:18787/";
+            if (string.IsNullOrWhiteSpace(profileDir))
+                profileDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HwpAiSidebar", "edge-profile");
+            if (width < 340 || width > 720) width = 440;
+
+            string titleMarker = "\uD55C\uAE00 AI \uAC80\uD1A0";
+            string browserPath = FindBrowserExecutable();
+            if (string.IsNullOrEmpty(browserPath))
+            {
+                Console.Error.WriteLine("Microsoft Edge/Chrome\uB97C \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
+                return 2;
+            }
+
+            Directory.CreateDirectory(profileDir);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = browserPath,
+                Arguments = string.Format("--app=\"{0}\" --user-data-dir=\"{1}\" --window-size={2},900 --no-first-run --no-default-browser-check", url, profileDir, width),
+                UseShellExecute = false
+            };
+
+            Process browserProc = Process.Start(psi);
+            if (browserProc == null) return 2;
+
+            IntPtr sidebarHwnd = IntPtr.Zero;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 20000)
+            {
+                sidebarHwnd = FindSidebarWindow(titleMarker);
+                if (sidebarHwnd != IntPtr.Zero) break;
+                Thread.Sleep(150);
+            }
+
+            if (sidebarHwnd == IntPtr.Zero)
+            {
+                Console.Error.WriteLine("\uC0AC\uC774\uB4DC\uBC14 \uCC3D\uC744 \uCC3E\uC9C0 \uBABB\uD574 \uB3C4\uD0B9\uC744 \uC0DD\uB7B5\uD569\uB2C8\uB2E4.");
+                return 3;
+            }
+
+            var json = new JavaScriptSerializer();
+            DateTime lastStateRead = DateTime.MinValue;
+            var cfg = new DockConfig { enabled = true, side = "right", width = width };
+
+            IntPtr lastHwpHwnd = IntPtr.Zero;
+            RECT lastTargetRect = new RECT();
+            bool lastTopmost = false;
+            bool minimizedByUs = false;
+            bool dockedMaximized = false;
+            IntPtr dockedMaximizedHwnd = IntPtr.Zero;
+            string lastFittedSide = "";
+            int lastFittedWidth = 0;
+            RECT lastFittedHwpRect = new RECT();
+
+            while (IsWindow(sidebarHwnd))
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(stateFile) && File.Exists(stateFile))
+                    {
+                        var wt = File.GetLastWriteTimeUtc(stateFile);
+                        if (wt > lastStateRead)
+                        {
+                            lastStateRead = wt;
+                            string raw = File.ReadAllText(stateFile, Encoding.UTF8);
+                            var parsed = json.Deserialize<Dictionary<string, object>>(raw);
+                            if (parsed != null)
+                            {
+                                if (parsed.ContainsKey("enabled")) cfg.enabled = Convert.ToBoolean(parsed["enabled"]);
+                                if (parsed.ContainsKey("side")) cfg.side = Convert.ToString(parsed["side"]) ?? "right";
+                                if (parsed.ContainsKey("width"))
+                                {
+                                    int w = Convert.ToInt32(parsed["width"]);
+                                    if (w >= 340 && w <= 720) cfg.width = w;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!cfg.enabled)
+                    {
+                        if (dockedMaximized && dockedMaximizedHwnd != IntPtr.Zero && IsWindow(dockedMaximizedHwnd) && !IsIconic(dockedMaximizedHwnd))
+                        {
+                            ShowWindow(dockedMaximizedHwnd, SW_MAXIMIZE);
+                            dockedMaximized = false;
+                            dockedMaximizedHwnd = IntPtr.Zero;
+                        }
+                        if (lastTopmost)
+                        {
+                            SetWindowPos(sidebarHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOACTIVATE);
+                            lastTopmost = false;
+                        }
+                        Thread.Sleep(250);
+                        continue;
+                    }
+
+                    IntPtr fg = GetForegroundWindow();
+                    IntPtr hwpHwnd = FindActiveHangulWindow(fg, lastHwpHwnd);
+
+                    if (hwpHwnd == IntPtr.Zero || !IsWindow(hwpHwnd))
+                    {
+                        if (lastTopmost)
+                        {
+                            SetWindowPos(sidebarHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOACTIVATE);
+                            lastTopmost = false;
+                        }
+                        Thread.Sleep(200);
+                        continue;
+                    }
+
+                    lastHwpHwnd = hwpHwnd;
+
+                    if (IsIconic(hwpHwnd))
+                    {
+                        if (fg != sidebarHwnd && !IsIconic(sidebarHwnd))
+                        {
+                            ShowWindow(sidebarHwnd, SW_MINIMIZE);
+                            minimizedByUs = true;
+                        }
+                        Thread.Sleep(150);
+                        continue;
+                    }
+                    else if (minimizedByUs && IsIconic(sidebarHwnd))
+                    {
+                        ShowWindow(sidebarHwnd, SW_RESTORE);
+                        minimizedByUs = false;
+                    }
+
+                    RECT hwpRect;
+                    if (!GetWindowRect(hwpHwnd, out hwpRect))
+                    {
+                        Thread.Sleep(120);
+                        continue;
+                    }
+
+                    var screen = Screen.FromRectangle(new Rectangle(
+                        hwpRect.Left, hwpRect.Top,
+                        Math.Max(100, hwpRect.Right - hwpRect.Left),
+                        Math.Max(100, hwpRect.Bottom - hwpRect.Top)));
+                    var work = screen.WorkingArea;
+
+                    int targetW = Math.Min(cfg.width, Math.Max(340, work.Width / 2));
+                    bool isLeft = string.Equals(cfg.side, "left", StringComparison.OrdinalIgnoreCase);
+
+                    // When Hangul is maximized (or side/width changes in split-maximized mode), split the work area cleanly between Hangul and sidebar
+                    bool zoomed = IsZoomed(hwpHwnd);
+                    bool needSplitFit = zoomed || (dockedMaximized && hwpHwnd == dockedMaximizedHwnd && (lastFittedSide != cfg.side || lastFittedWidth != targetW));
+
+                    if (needSplitFit)
+                    {
+                        int hwpX = isLeft ? (work.Left + targetW - 7) : (work.Left - 7);
+                        int hwpY = work.Top;
+                        int hwpW = (work.Width - targetW) + 14;
+                        int hwpH = work.Height + 7;
+
+                        if (zoomed)
+                        {
+                            ShowWindow(hwpHwnd, SW_RESTORE);
+                        }
+                        SetWindowPos(hwpHwnd, IntPtr.Zero, hwpX, hwpY, hwpW, hwpH, SWP_NOZORDER | SWP_NOACTIVATE);
+                        GetWindowRect(hwpHwnd, out hwpRect);
+
+                        dockedMaximized = true;
+                        dockedMaximizedHwnd = hwpHwnd;
+                        lastFittedSide = cfg.side;
+                        lastFittedWidth = targetW;
+                        lastFittedHwpRect = hwpRect;
+                    }
+                    else if (dockedMaximized && hwpHwnd == dockedMaximizedHwnd)
+                    {
+                        if (Math.Abs(hwpRect.Left - lastFittedHwpRect.Left) > 24 ||
+                            Math.Abs(hwpRect.Right - lastFittedHwpRect.Right) > 24 ||
+                            Math.Abs(hwpRect.Top - lastFittedHwpRect.Top) > 24 ||
+                            Math.Abs(hwpRect.Bottom - lastFittedHwpRect.Bottom) > 24)
+                        {
+                            dockedMaximized = false;
+                            dockedMaximizedHwnd = IntPtr.Zero;
+                        }
+                    }
+
+                    int targetX, targetY, targetH, actualW;
+                    if (dockedMaximized && hwpHwnd == dockedMaximizedHwnd)
+                    {
+                        targetY = work.Top;
+                        targetH = work.Height + 7;
+                        actualW = targetW + 14;
+                        targetX = isLeft ? (work.Left - 7) : (work.Right - targetW - 7);
+                    }
+                    else
+                    {
+                        actualW = targetW;
+                        targetY = Math.Max(work.Top, hwpRect.Top);
+                        targetH = Math.Min(work.Bottom - targetY, Math.Max(420, hwpRect.Bottom - hwpRect.Top));
+                        if (isLeft)
+                        {
+                            targetX = hwpRect.Left - actualW + 7;
+                            if (targetX < work.Left) targetX = work.Left;
+                        }
+                        else
+                        {
+                            targetX = hwpRect.Right - 7;
+                            if (targetX + actualW > work.Right) targetX = work.Right - actualW;
+                        }
+                    }
+
+                    bool shouldTopmost = (fg == sidebarHwnd || IsHangulForeground(fg, hwpHwnd));
+                    bool moved = (targetX != lastTargetRect.Left || targetY != lastTargetRect.Top ||
+                                  actualW != (lastTargetRect.Right - lastTargetRect.Left) ||
+                                  targetH != (lastTargetRect.Bottom - lastTargetRect.Top));
+
+                    if (moved || shouldTopmost != lastTopmost)
+                    {
+                        SetWindowPos(
+                            sidebarHwnd,
+                            shouldTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                            targetX, targetY, actualW, targetH,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+                        lastTargetRect = new RECT
+                        {
+                            Left = targetX,
+                            Top = targetY,
+                            Right = targetX + actualW,
+                            Bottom = targetY + targetH
+                        };
+                        lastTopmost = shouldTopmost;
+                    }
+                }
+                catch { }
+
+                Thread.Sleep(120);
+            }
+
+            if (dockedMaximized && dockedMaximizedHwnd != IntPtr.Zero && IsWindow(dockedMaximizedHwnd) && !IsIconic(dockedMaximizedHwnd))
+            {
+                try { ShowWindow(dockedMaximizedHwnd, SW_MAXIMIZE); } catch { }
+            }
+
+            return 0;
+        }
+
+        private static string FindBrowserExecutable()
+        {
+            string[] candidates = new[]
+            {
+                @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                @"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
+            };
+            foreach (var c in candidates)
+                if (File.Exists(c)) return c;
+            return null;
+        }
+
+        private static IntPtr FindSidebarWindow(string titleMarker)
+        {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows((hWnd, lParam) =>
+            {
+                if (!IsWindowVisible(hWnd)) return true;
+                var sb = new StringBuilder(256);
+                GetWindowText(hWnd, sb, sb.Capacity);
+                if (sb.ToString().IndexOf(titleMarker, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    found = hWnd;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        private static bool IsMainHangulWindow(IntPtr hWnd, HashSet<uint> hwpPids)
+        {
+            if (hWnd == IntPtr.Zero || !IsWindow(hWnd) || !IsWindowVisible(hWnd)) return false;
+
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (!hwpPids.Contains(pid)) return false;
+
+            // Exclude owned popups/dialogs/message boxes
+            if (GetWindow(hWnd, GW_OWNER) != IntPtr.Zero) return false;
+
+            var cls = new StringBuilder(128);
+            GetClassName(hWnd, cls, cls.Capacity);
+            string className = cls.ToString();
+            if (className.StartsWith("#327", StringComparison.Ordinal) ||
+                string.Equals(className, "tooltips_class32", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+            if ((exStyle & WS_EX_TOOLWINDOW) != 0) return false;
+
+            int style = GetWindowLong(hWnd, GWL_STYLE);
+            if ((style & WS_MAXIMIZEBOX) == 0 && (style & WS_THICKFRAME) == 0) return false;
+
+            if (!IsIconic(hWnd))
+            {
+                RECT r;
+                if (!GetWindowRect(hWnd, out r) || (r.Right - r.Left) < 400 || (r.Bottom - r.Top) < 300)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static IntPtr ResolveMainHangulWindow(IntPtr hWnd, HashSet<uint> hwpPids)
+        {
+            IntPtr cur = hWnd;
+            for (int depth = 0; depth < 8 && cur != IntPtr.Zero; depth++)
+            {
+                if (IsMainHangulWindow(cur, hwpPids)) return cur;
+                cur = GetWindow(cur, GW_OWNER);
+            }
+            return IntPtr.Zero;
+        }
+
+        private static bool IsHangulForeground(IntPtr fg, IntPtr mainHwpHwnd)
+        {
+            if (fg == IntPtr.Zero) return false;
+            if (fg == mainHwpHwnd) return true;
+            IntPtr cur = fg;
+            for (int depth = 0; depth < 8 && cur != IntPtr.Zero; depth++)
+            {
+                if (cur == mainHwpHwnd) return true;
+                cur = GetWindow(cur, GW_OWNER);
+            }
+            uint fgPid, hwpPid;
+            GetWindowThreadProcessId(fg, out fgPid);
+            GetWindowThreadProcessId(mainHwpHwnd, out hwpPid);
+            return fgPid != 0 && fgPid == hwpPid;
+        }
+
+        private static IntPtr FindActiveHangulWindow(IntPtr fg, IntPtr preferred)
+        {
+            var hwpPids = new HashSet<uint>();
+            foreach (var p in Process.GetProcessesByName("Hwp"))
+                hwpPids.Add((uint)p.Id);
+
+            if (hwpPids.Count == 0) return IntPtr.Zero;
+
+            if (fg != IntPtr.Zero)
+            {
+                IntPtr resolved = ResolveMainHangulWindow(fg, hwpPids);
+                if (resolved != IntPtr.Zero) return resolved;
+            }
+
+            if (preferred != IntPtr.Zero && IsMainHangulWindow(preferred, hwpPids))
+            {
+                return preferred;
+            }
+
+            IntPtr first = IntPtr.Zero;
+            EnumWindows((hWnd, lParam) =>
+            {
+                if (IsMainHangulWindow(hWnd, hwpPids))
+                {
+                    first = hWnd;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            return first;
+        }
+    }
+}
+'@
+
+Add-Type -TypeDefinition $cs -ReferencedAssemblies @('System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions')
+$code = [HwpAiSidebar.HwpDockerHost]::Run($Url, $StateFile, $ProfileDir, $Width)
+exit $code

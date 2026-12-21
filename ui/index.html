@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>한글 AI 검토 — 사이드바</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- 상단 헤더 -->
+    <header class="header">
+      <div class="header-top">
+        <div class="brand">
+          <span class="brand-dot" id="hwpDot" title="한글 연결 상태"></span>
+          <h1>한글 AI 검토</h1>
+        </div>
+        <div class="header-actions">
+          <button class="chip" id="codexChip" title="Codex 실행기 설정 열기">
+            <span class="chip-dot" id="codexDot"></span>
+            <span id="codexLabel">Codex</span>
+          </button>
+          <button class="icon-btn" id="dockToggleBtn" title="한글 창 자동 도킹 전환">📌</button>
+          <button class="icon-btn" id="settingsBtn" title="설정 및 로그">⚙</button>
+        </div>
+      </div>
+
+      <!-- 연결된 한글 문서 바 -->
+      <div class="doc-bar">
+        <div class="doc-info">
+          <div class="doc-title" id="hwpDocTitle">한글 창을 찾는 중...</div>
+          <div class="doc-meta" id="hwpDocMeta">한컴오피스 한글에서 문서를 열어 주세요</div>
+        </div>
+        <div class="doc-controls">
+          <button class="btn btn-primary btn-sm" id="syncBtn">문서 불러오기</button>
+        </div>
+      </div>
+
+      <div class="sync-options">
+        <label class="checkbox-inline">
+          <input type="checkbox" id="saveFirstCheck" />
+          <span>불러오기 전 한글 자동 저장</span>
+        </label>
+        <div class="sync-right">
+          <button class="link-btn" id="refreshHwpBtn">창 다시 찾기</button>
+          <span class="sep">·</span>
+          <label class="link-btn file-label">
+            .hwpx 직접 열기
+            <input type="file" id="manualFileInput" accept=".hwpx" hidden />
+          </label>
+        </div>
+      </div>
+    </header>
+
+    <!-- 설정/Codex 드로어 -->
+    <section class="drawer hidden" id="settingsDrawer">
+      <div class="drawer-header">
+        <strong>Codex · 도킹 · 한글 설정</strong>
+        <button class="icon-btn" id="closeSettingsBtn">✕</button>
+      </div>
+      <div class="drawer-body">
+        <div class="setting-group">
+          <div class="setting-title">Codex (ChatGPT 구독) 실행기</div>
+          <div class="form-row">
+            <input type="text" id="codexModelInput" placeholder="모델 ID (비워두면 기본 모델)" />
+            <select id="codexEffortSelect">
+              <option value="low">추론: 낮음</option>
+              <option value="medium" selected>추론: 보통</option>
+              <option value="high">추론: 높음</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-sm btn-secondary" id="codexCheckBtn">연결 점검</button>
+            <button class="btn btn-sm btn-primary" id="codexRestartBtn">실행기 재시작</button>
+            <button class="btn btn-sm btn-ghost" id="codexStopBtn">중지</button>
+          </div>
+          <pre class="log-box" id="codexLogBox">로그 없음</pre>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-title">사이드바 도킹</div>
+          <div class="form-row">
+            <select id="dockSideSelect">
+              <option value="right">한글 오른쪽에 붙이기</option>
+              <option value="left">한글 왼쪽에 붙이기</option>
+            </select>
+            <input type="number" id="dockWidthInput" min="340" max="720" step="20" value="440" />
+            <button class="btn btn-sm btn-secondary" id="saveDockBtn">적용</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-title">한글 파일접근 보안 모듈</div>
+          <div class="hint" id="securityModuleHint">상태 확인 중...</div>
+          <div class="form-row">
+            <input type="text" id="secDllInput" placeholder="FilePathCheckerModuleExample.dll 전체 경로" />
+            <button class="btn btn-sm btn-secondary" id="registerDllBtn">등록</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 메인 스크롤 영역 -->
+    <main class="main">
+      <!-- AI 검토 요청 영역 -->
+      <section class="card prompt-card" id="promptCard">
+        <div class="scope-bar">
+          <div class="scope-toggle" id="scopeToggle">
+            <button class="scope-btn active" data-scope="document">문서 전체</button>
+            <button class="scope-btn" data-scope="selection">선택 영역</button>
+          </div>
+          <button class="btn btn-xs btn-secondary" id="captureSelectionBtn" title="한글에서 드래그한 영역을 불러옵니다">
+            선택 영역 가져오기
+          </button>
+        </div>
+
+        <div class="selection-box hidden" id="selectionBox">
+          <div class="selection-head">
+            <div class="selection-tags">
+              <span class="badge badge-working" id="selectionMetaBadge">선택 영역</span>
+              <span class="badge badge-ref hidden" id="selectionRefBadge"></span>
+            </div>
+            <button class="link-btn" id="clearSelectionBtn">해제</button>
+          </div>
+          <div class="selection-preview" id="selectionPreview">
+            한글에서 검토할 문장이나 문단을 드래그한 뒤 [선택 영역 가져오기]를 눌러 주세요.
+          </div>
+        </div>
+
+        <!-- 참고 자료 (자료 대조 검토용 첨부 / 경로 추가) -->
+        <div class="attach-section" id="attachSection">
+          <div class="attach-bar">
+            <div class="attach-title">
+              <span>참고 자료</span>
+              <span class="attach-count" id="attachCount">0</span>
+            </div>
+            <div class="attach-actions">
+              <label class="btn btn-xs btn-secondary attach-file-btn" title="참고 파일 첨부 (카드에 드래그 앤 드롭 가능)">
+                + 첨부
+                <input
+                  type="file"
+                  id="attachFileInput"
+                  multiple
+                  hidden
+                  accept=".hwp,.hwpx,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.tsv,.txt,.md,.json,.html,.htm,.pdf,.png,.jpg,.jpeg,.gif,.bmp,.webp,.svg"
+                />
+              </label>
+              <button class="btn btn-xs btn-secondary" id="pickPathBtn" title="Windows 탐색기에서 폴더(하위 폴더·파일 전체 포함) 또는 파일 선택">
+                + 경로 선택
+              </button>
+              <button class="btn btn-xs btn-danger-ghost hidden" id="clearAllAttachBtn" title="첨부된 참고 자료를 모두 삭제합니다">
+                전체 삭제
+              </button>
+            </div>
+          </div>
+
+          <!-- 폴더 트리 및 파일 형식 필터 선택 패널 -->
+          <div class="folder-picker hidden" id="folderPickerBox">
+            <div class="folder-picker-head">
+              <div class="folder-picker-title" id="folderPickerTitle">📁 폴더</div>
+              <button class="attach-del-btn" id="closeFolderPickerBtn" title="닫기">✕</button>
+            </div>
+            <div class="ext-filter-row" id="folderExtFilters"></div>
+            <div class="folder-tree-toolbar">
+              <span class="hint" id="folderVisibleHint"></span>
+              <div class="folder-tree-toolbar-btns">
+                <button class="link-btn" id="folderCheckVisibleBtn">표시 모두 선택</button>
+                <span class="sep">·</span>
+                <button class="link-btn" id="folderUncheckVisibleBtn">해제</button>
+              </div>
+            </div>
+            <div class="tree-scroll" id="folderTreeList"></div>
+            <div class="folder-picker-foot">
+              <span class="hint" id="folderSelectedCount">0개 선택됨</span>
+              <button class="btn btn-xs btn-primary" id="confirmFolderFilesBtn">선택한 파일 추가</button>
+            </div>
+          </div>
+
+          <!-- 첨부된 자료 형식 필터 + 폴더 구조 목록 -->
+          <div class="ext-filter-row hidden" id="attachFilterBar"></div>
+          <div class="attach-list hidden" id="attachList"></div>
+        </div>
+
+        <div class="preset-row">
+          <button class="preset-chip" data-prompt="첨부된 참고 자료와 한글 문서의 내용(수치, 날짜, 고유명사, 사실관계, 누락·불일치 항목)을 항목별로 대조 검토해 주세요. 어긋나거나 누락된 부분은 수정 제안으로 만들어 주고, 확인이 필요한 사항은 메모로 남겨 주세요.">자료 대조</button>
+          <button class="preset-chip" data-prompt="문서 전체의 오탈자, 띄어쓰기, 어색한 표현을 찾아 교정 제안을 만들어 주세요. 원문 의미와 전문 용어는 유지하세요.">오탈자·문체</button>
+          <button class="preset-chip" data-prompt="문서의 논리 흐름, 중복 표현, 불명확한 문장을 검토해 간결하고 명확하게 다듬는 제안을 만들어 주세요.">논리·간결화</button>
+          <button class="preset-chip" data-prompt="본문과 표에 나오는 수치, 단위, 날짜, 용어 표기의 일관성을 점검하고 어긋난 부분을 수정 제안해 주세요.">표·수치 점검</button>
+          <button class="preset-chip" data-prompt="공문서·보고서 격식에 맞게 어조와 서술어를 통일하고, 핵심 메시지가 돋보이도록 수정 제안을 만들어 주세요.">공문서 격식</button>
+        </div>
+        <textarea
+          id="instructionInput"
+          rows="3"
+          placeholder="예: 오탈자와 어색한 표현을 교정하고, 2장 표의 합계가 맞는지 검토해 줘"
+        ></textarea>
+        <div class="prompt-options">
+          <label class="checkbox-inline" title="문장 재작성·문단 추가/삭제를 막고 단어·오탈자·수치 등 최소한의 텍스트만 교정합니다">
+            <input type="checkbox" id="preserveStructureCheck" />
+            <span>본문 문장 구성 유지 (단순 텍스트·단어만 교정)</span>
+          </label>
+        </div>
+        <div class="prompt-footer">
+          <button class="btn btn-primary flex-1" id="reviewBtn" disabled>Codex 검토 요청</button>
+        </div>
+      </section>
+
+      <!-- 진행 중인 AI 요청 / AI 질문 카드 -->
+      <section class="card status-card hidden" id="activeRequestCard">
+        <div class="status-header">
+          <div>
+            <span class="badge badge-working" id="reqStatusBadge">진행 중</span>
+            <strong id="reqTitle">AI가 문서를 검토하고 있습니다...</strong>
+          </div>
+          <button class="btn btn-xs btn-ghost" id="cancelReqBtn">취소</button>
+        </div>
+        <div class="activity-list" id="activityList"></div>
+
+        <!-- AI 질문(ask) 응답 폼 -->
+        <div class="question-box hidden" id="questionBox">
+          <div class="question-label">AI가 확인을 요청했습니다</div>
+          <div class="question-text" id="questionText"></div>
+          <div class="question-choices" id="questionChoices"></div>
+          <div class="form-row">
+            <input type="text" id="answerInput" placeholder="답변을 입력하세요..." />
+            <button class="btn btn-sm btn-primary" id="answerBtn">답변 보내기</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 요청 요약 배너 -->
+      <section class="card summary-card hidden" id="summaryCard">
+        <div class="summary-title">AI 검토 요약</div>
+        <div class="summary-text" id="summaryText"></div>
+      </section>
+
+      <!-- 제안 목록 영역 -->
+      <section class="proposals-section">
+        <div class="tabs-bar">
+          <div class="tabs" id="filterTabs">
+            <button class="tab active" data-filter="pending">대기 <span id="cntPending">0</span></button>
+            <button class="tab" data-filter="applied">반영 <span id="cntApplied">0</span></button>
+            <button class="tab" data-filter="rejected">거절 <span id="cntRejected">0</span></button>
+            <button class="tab" data-filter="memos">메모 <span id="cntMemos">0</span></button>
+          </div>
+          <div class="bulk-actions hidden" id="bulkActions">
+            <button class="btn btn-xs btn-success" id="applyAllBtn">모두 반영</button>
+            <button class="btn btn-xs btn-ghost" id="rejectAllBtn">모두 거절</button>
+          </div>
+          <div class="bulk-actions hidden" id="memoBulkActions">
+            <button class="btn btn-xs btn-danger-ghost" id="deleteAllMemosBtn">메모 모두 삭제</button>
+          </div>
+        </div>
+
+        <div id="proposalList" class="proposal-list">
+          <div class="empty-state">
+            <div class="empty-icon">✦</div>
+            <div class="empty-title">한글 문서를 불러와 AI 검토를 시작하세요</div>
+            <div class="empty-desc">
+              Codex가 MCP로 문서를 읽고 수정 제안을 생성합니다.<br />
+              각 제안을 확인한 뒤 원하는 항목만 선택해 한글에 반영할 수 있습니다.
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 하단 플로팅 토스트 알림 (레이아웃 밀림 방지) -->
+    <div class="alert hidden" id="alertBox" role="status" title="클릭해 닫기"></div>
+
+    <!-- 하단 한글 반영 옵션 바 -->
+    <footer class="footer">
+      <div class="footer-options">
+        <select id="applyModeSelect" title="한글 반영 방식">
+          <option value="replace">본문 교체 (현재 창 유지 · Ctrl+Z 가능)</option>
+          <option value="reload">파일 다시 열기 (쪽·서식 100% 보존)</option>
+        </select>
+        <label class="checkbox-inline" title="한글의 변경 내용 추적 표시를 함께 저장합니다">
+          <input type="checkbox" id="trackedCheck" />
+          <span>변경추적 포함</span>
+        </label>
+      </div>
+    </footer>
+  </div>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
