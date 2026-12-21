@@ -166,10 +166,22 @@ export async function snapshotHwpDocument({ outPath, index = 0, saveFirst = fals
   return runBridge('snapshot', opts, 60_000);
 }
 
-export async function applyHwpxToHwp({ inPath, index = 0, mode = 'replace', backupDir, skipBackup = false }) {
+export async function applyHwpxToHwp({
+  inPath,
+  index = 0,
+  mode = 'replace',
+  backupDir,
+  skipBackup = false,
+  expectedPath = '',
+  expectedName = '',
+  force = false,
+}) {
   const opts = { in: inPath, index: String(index), mode };
   if (backupDir) opts['backup-dir'] = backupDir;
   if (skipBackup) opts['skip-backup'] = 'true';
+  if (expectedPath) opts['expected-path'] = expectedPath;
+  if (expectedName) opts['expected-name'] = expectedName;
+  if (force) opts['force'] = 'true';
   return runBridge('apply', opts, 60_000);
 }
 

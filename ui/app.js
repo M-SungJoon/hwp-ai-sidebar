@@ -1,49 +1,18 @@
 const $ = (id) => document.getElementById(id);
 
-const state = {
-  hwp: null,
-  session: null,
-  codex: null,
-  dock: { enabled: true, side: 'right', width: 440 },
-  doc: null,
-  requests: [],
-  proposals: [],
-  memos: [],
-  attachments: [],
-  selectedAids: new Set(),
-  knownAids: new Set(),
-  attachExtFilter: 'all',
-  attachCollapsedDirs: new Set(),
-  folderScan: null, // { rootPath, rootName, tree, totalFiles, folderCount, extCounts, truncated, filterExt, checkedPaths, collapsedDirs }
-  editingProposal: null, // { pid, field: 'replace' | 'text', value: string }
-  activity: [],
-  filter: 'pending',
-  scope: 'document', // 'document' | 'selection'
-  selection: null,   // { text, matched, target, charCount, lineCount }
-  busy: false,
+const SVG_CLOSE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+const SVG_FOLDER = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+const SVG_CHEVRON_RIGHT = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+const SVG_CHEVRON_DOWN = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+const SVG_CHECK_CIRCLE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>';
+const SVG_DOC_CHECK = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/></svg>';
+
+const SYNC_METHOD_LABELS = {
+  'direct-copy-hwpx': '원본 직접 불러옴',
+  'hidden-hwp-to-hwpx': '.hwp 변환 불러옴',
+  'block-export-hwpx': '열린 본문 불러옴',
+  'manual-upload': '파일 직접 열기',
 };
-
-let alertTimer = null;
-function showAlert(msg, type = 'info', duration = 5500) {
-  const box = $('alertBox');
-  box.textContent = msg;
-  box.className = `alert ${type === 'error' ? 'error' : type === 'success' ? 'success' : ''}`;
-  box.classList.remove('hidden');
-  clearTimeout(alertTimer);
-  if (duration > 0) {
-    alertTimer = setTimeout(() => box.classList.add('hidden'), duration);
-  }
-}
-
-async function api(url, opts = {}) {
-  const res = await fetch(url, opts);
-  const ct = res.headers.get('content-type') || '';
-  const data = ct.includes('application/json') ? await res.json() : await res.text();
-  if (!res.ok || (data && data.ok === false)) {
-    throw new Error((data && data.error) || `요청 실패 (${res.status})`);
-  }
-  return data;
-}
 
 const TYPE_LABELS = {
   replace: '문장 수정',
@@ -60,6 +29,141 @@ const TYPE_LABELS = {
   page_layout: '쪽 구성',
 };
 
+const state = {
+  hwp: null,
+  session: null,
+  codex: null,
+  dock: { enabled: true, side: 'right', width: 440 },
+  doc: null,
+  requests: [],
+  proposals: [],
+  memos: [],
+  attachments: [],
+  selectedAids: new Set(),
+  knownAids: new Set(),
+  attachExtFilter: 'all',
+  attachCollapsedDirs: new Set(),
+  folderScan: null,
+  editingProposal: null, // { pid, field: 'replace' | 'text', value: string }
+  activity: [],
+  filter: 'pending',
+  scope: 'document', // 'document' | 'selection'
+  selection: null,   // { text, matched, target, charCount, lineCount }
+  selectedInstanceIndex: 0,
+  busy: false,
+  busyProposal: null, // { pid, action }
+  hwpSyncNeeded: null, // { message }
+  dismissedSummaryRid: null,
+  composerExpandedOverride: null, // null (auto) | true | false
+  activePresetId: '',
+  lastPresetPrompt: '',
+  lastSubmittedInstruction: '',
+  settingsHydrated: false,
+  requestStartMap: new Map(), // rid -> ms timestamp
+};
+
+const renderCache = {
+  codexLogsSig: null,
+  folderPickerSig: null,
+  attachFilterSig: null,
+  attachListSig: null,
+  activitySig: null,
+  proposalsSig: null,
+  instancesSig: null,
+};
+
+let pollInFlight = false;
+let pollQueued = false;
+let pollTimer = null;
+let elapsedTimer = null;
+let alertTimer = null;
+let renderedQuestionId = null;
+let pendingConfirm = null; // { targetElId, onConfirm }
+const POLL_INTERVAL_MS = 2000;
+
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function showAlert(msg, type = 'info', duration = null) {
+  const box = $('alertBox');
+  const textEl = $('alertText');
+  const isError = type === 'error';
+  const effectiveDuration = duration !== null ? duration : (isError ? 0 : 4800);
+
+  textEl.textContent = msg;
+  box.className = `alert ${isError ? 'error' : type === 'success' ? 'success' : ''}`;
+  box.setAttribute('role', isError ? 'alert' : 'status');
+  box.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+  box.classList.remove('hidden');
+
+  clearTimeout(alertTimer);
+  alertTimer = null;
+  if (effectiveDuration > 0) {
+    alertTimer = setTimeout(() => box.classList.add('hidden'), effectiveDuration);
+  }
+}
+
+function hideAlert() {
+  clearTimeout(alertTimer);
+  alertTimer = null;
+  $('alertBox')?.classList.add('hidden');
+}
+
+function hideAllInlineConfirms() {
+  pendingConfirm = null;
+  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar']) {
+    const el = $(id);
+    if (el) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+    }
+  }
+}
+
+function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass = 'btn-primary', danger = false, extraAction = null, onConfirm }) {
+  hideAllInlineConfirms();
+  const box = $(containerId);
+  if (!box) return;
+
+  pendingConfirm = { targetElId: containerId, onConfirm, extraAction };
+  box.className = `inline-confirm${danger ? ' danger' : ''}`;
+  box.innerHTML = `
+    <span class="inline-confirm-msg">${escapeHtml(message)}</span>
+    <div class="inline-confirm-btns">
+      ${extraAction ? `<button type="button" class="btn btn-xs btn-secondary inline-confirm-extra">${escapeHtml(extraAction.label)}</button>` : ''}
+      <button type="button" class="btn btn-xs ${confirmBtnClass} inline-confirm-ok">${escapeHtml(confirmLabel)}</button>
+      <button type="button" class="btn btn-xs btn-ghost inline-confirm-cancel">취소</button>
+    </div>
+  `;
+  box.classList.remove('hidden');
+
+  box.querySelector('.inline-confirm-ok')?.addEventListener('click', async () => {
+    const fn = onConfirm;
+    hideAllInlineConfirms();
+    await fn?.();
+  });
+  box.querySelector('.inline-confirm-extra')?.addEventListener('click', async () => {
+    const fn = extraAction?.onClick;
+    hideAllInlineConfirms();
+    await fn?.();
+  });
+  box.querySelector('.inline-confirm-cancel')?.addEventListener('click', () => {
+    hideAllInlineConfirms();
+  });
+  box.querySelector('.inline-confirm-ok')?.focus();
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, opts);
+  const ct = res.headers.get('content-type') || '';
+  const data = ct.includes('application/json') ? await res.json() : await res.text();
+  if (!res.ok || (data && data.ok === false)) {
+    throw new Error((data && data.error) || `요청 실패 (${res.status})`);
+  }
+  return data;
+}
+
 function fmtTime(iso) {
   if (!iso) return '';
   try {
@@ -69,86 +173,28 @@ function fmtTime(iso) {
   }
 }
 
+function fmtShortTime(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  } catch {
+    return '';
+  }
+}
+
+function fmtElapsed(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
 function escapeHtml(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-function renderHeader() {
-  const inst = state.hwp?.instances?.[0];
-  const dot = $('hwpDot');
-
-  if (inst) {
-    dot.className = 'brand-dot online';
-    $('hwpDocTitle').textContent = `${inst.docName}${inst.isModified ? ' *' : ''}`;
-    const ver = inst.version ? `한글 ${inst.version}` : inst.moniker;
-    const pages = inst.pageCount ? ` · ${inst.pageCount}쪽` : '';
-    $('hwpDocMeta').textContent = `${ver}${pages}${inst.docPath ? ` · ${inst.docPath}` : ' (저장 전 문서)'}`;
-  } else if (state.hwp?.hangulInstalled === false) {
-    dot.className = 'brand-dot error';
-    $('hwpDocTitle').textContent = '한컴오피스 한글 미설치';
-    $('hwpDocMeta').textContent = '로컬 .hwpx 직접 열기로 테스트할 수 있습니다';
-  } else {
-    dot.className = 'brand-dot warn';
-    $('hwpDocTitle').textContent = '실행 중인 한글 창 없음';
-    $('hwpDocMeta').textContent = '한글을 열면 자동으로 연결됩니다 (권한 동일 필요)';
-  }
-
-  // Codex chip
-  const cx = state.codex;
-  const cxDot = $('codexDot');
-  if (cx?.status === 'running') {
-    cxDot.className = 'chip-dot online';
-    $('codexLabel').textContent = `Codex 실행 중`;
-  } else if (cx?.status === 'starting') {
-    cxDot.className = 'chip-dot warn';
-    $('codexLabel').textContent = 'Codex 시작 중';
-  } else if (cx?.status === 'error') {
-    cxDot.className = 'chip-dot error';
-    $('codexLabel').textContent = 'Codex 오류';
-  } else {
-    cxDot.className = 'chip-dot';
-    $('codexLabel').textContent = 'Codex 중지됨';
-  }
-
-  // Dock button
-  const dockBtn = $('dockToggleBtn');
-  dockBtn.classList.toggle('active', Boolean(state.dock?.enabled));
-  dockBtn.title = state.dock?.enabled ? '한글 창 도킹 켜짐 (클릭해 끄기)' : '한글 창 도킹 꺼짐 (클릭해 켜기)';
-
-  // Security module hint
-  const sec = state.hwp?.securityModule;
-  $('securityModuleHint').textContent = sec
-    ? `등록됨: ${sec} (${state.hwp.securityModulePath})`
-    : '미등록 (한글 접근 시 보안 승인창이 뜰 수 있습니다. DLL을 등록하면 팝업 없이 동작합니다.)';
-
-  // Codex log box
-  if (cx?.logs?.length) {
-    $('codexLogBox').textContent = cx.logs.map((l) => `[${fmtTime(l.at)}] ${l.text}`).join('\n');
-  } else if (cx?.lastError) {
-    $('codexLogBox').textContent = cx.lastError;
-  }
-
-  // Sync badge & selection capture button
-  const capBtn = $('captureSelectionBtn');
-  if (capBtn) {
-    const hasHwpInst = Boolean(inst);
-    const hwpHasSel = Boolean(inst?.hasSelection);
-    capBtn.disabled = !hasHwpInst || state.busy;
-    capBtn.classList.toggle('has-hwp-sel', hwpHasSel);
-    capBtn.textContent = hwpHasSel ? '선택 감지됨 · 가져오기' : '선택 영역 가져오기';
-  }
-
-  if (state.session?.docId) {
-    $('reviewBtn').disabled = state.busy || (state.scope === 'selection' && !state.selection?.text);
-  } else {
-    $('reviewBtn').disabled = true;
-  }
-  renderSelectionUI();
-  renderAttachments();
 }
 
 function fmtSize(bytes) {
@@ -167,6 +213,304 @@ function fileExtBadge(name) {
 function fileExtLower(name) {
   const m = /\.([a-z0-9]{1,6})$/i.exec(String(name || ''));
   return m ? `.${m[1].toLowerCase()}` : '';
+}
+
+function formatRefLabel(ref) {
+  if (!ref) return '';
+  const s = String(ref);
+  const m = /^s(\d+)\/p(\d+)$/.exec(s);
+  if (m) return `${Number(m[2]) + 1}번째 문단`;
+  const tm = /^s(\d+)\/t(\d+)\/r(\d+)\/c(\d+)/.exec(s);
+  if (tm) return `표 ${Number(tm[2]) + 1} (${Number(tm[3]) + 1}행 ${Number(tm[4]) + 1}열)`;
+  return s;
+}
+
+function getActiveHwpInstance() {
+  const list = state.hwp?.instances || [];
+  if (!list.length) return null;
+  if (state.selectedInstanceIndex < 0 || state.selectedInstanceIndex >= list.length) {
+    state.selectedInstanceIndex = 0;
+  }
+  return list[state.selectedInstanceIndex] || list[0];
+}
+
+function normalizePathKey(p) {
+  return String(p || '').trim().replace(/\//g, '\\').toLowerCase();
+}
+
+function isDocumentMismatched() {
+  const inst = getActiveHwpInstance();
+  const sess = state.session;
+  if (!inst || !sess?.docId || sess.syncMethod === 'manual-upload') return false;
+  if (sess.sourcePath && inst.docPath) {
+    return normalizePathKey(sess.sourcePath) !== normalizePathKey(inst.docPath);
+  }
+  if (sess.sourceName && inst.docName) {
+    return sess.sourceName.toLowerCase() !== inst.docName.toLowerCase();
+  }
+  return false;
+}
+
+function getLatestRequest() {
+  const reqs = state.requests || [];
+  return reqs.length ? reqs[reqs.length - 1] : null;
+}
+
+function isRequestRunning(req = getLatestRequest()) {
+  if (!req) return false;
+  return ['pending', 'working', 'waiting', 'awaiting_answer', 'queued'].includes(req.status);
+}
+
+function hydrateSettingsFromState({ force = false } = {}) {
+  const drawer = $('settingsDrawer');
+  const isOpen = drawer && !drawer.classList.contains('hidden');
+  if (!force && state.settingsHydrated && isOpen) return;
+
+  const active = document.activeElement;
+  const setIfUnfocused = (id, val) => {
+    const el = $(id);
+    if (!el || val == null) return;
+    if (!force && active === el) return;
+    el.value = String(val);
+  };
+
+  if (state.dock) {
+    if (state.dock.side) setIfUnfocused('dockSideSelect', state.dock.side);
+    if (state.dock.width) setIfUnfocused('dockWidthInput', state.dock.width);
+  }
+  if (state.codex) {
+    setIfUnfocused('codexModelInput', state.codex.model || '');
+    if (state.codex.effort) setIfUnfocused('codexEffortSelect', state.codex.effort);
+  }
+  state.settingsHydrated = true;
+}
+
+function renderComposerCollapse() {
+  const card = $('promptCard');
+  const bar = $('composerBar');
+  const body = $('composerBody');
+  const collapseBtn = $('collapseComposerBtn');
+  const toggleBtn = $('composerToggleBtn');
+  if (!card || !bar || !body) return;
+
+  const hasResults = (state.proposals?.length || 0) > 0 || (state.memos?.length || 0) > 0;
+  const running = isRequestRunning();
+  const canCollapse = hasResults || running;
+  const collapsed = canCollapse && (state.composerExpandedOverride === null ? true : !state.composerExpandedOverride);
+
+  card.classList.toggle('is-collapsed', collapsed);
+  bar.classList.toggle('hidden', !collapsed);
+  body.classList.toggle('hidden', collapsed);
+  if (collapseBtn) collapseBtn.classList.toggle('hidden', !canCollapse || collapsed);
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+
+  if (collapsed) {
+    const scopeLabel = state.scope === 'selection' ? '선택 영역' : '문서 전체';
+    const attCount = state.selectedAids.size;
+    const attPart = attCount ? ` · 참고 ${attCount}건` : '';
+    const instr = ($('instructionInput')?.value || state.lastSubmittedInstruction || '').trim();
+    const snippet = instr ? ` · ${instr.slice(0, 22)}${instr.length > 22 ? '…' : ''}` : '';
+    $('composerSummaryText').textContent = `${scopeLabel}${attPart}${snippet}`;
+  }
+}
+
+function renderHeader() {
+  const instances = state.hwp?.instances || [];
+  const inst = getActiveHwpInstance();
+  const sess = state.session;
+  const dot = $('hwpDot');
+  const pill = $('sessionStatusPill');
+  const mismatch = isDocumentMismatched();
+  const isManual = Boolean(sess?.docId && sess.syncMethod === 'manual-upload');
+
+  // 다중 한글 창 선택 드롭다운
+  const instRow = $('hwpInstanceRow');
+  const instSel = $('hwpInstanceSelect');
+  if (instRow && instSel) {
+    if (instances.length > 1) {
+      instRow.classList.remove('hidden');
+      const sig = JSON.stringify([state.selectedInstanceIndex, instances.map((x) => [x.index, x.docName, x.docPath])]);
+      if (renderCache.instancesSig !== sig) {
+        renderCache.instancesSig = sig;
+        instSel.innerHTML = instances
+          .map((x, idx) => `<option value="${idx}" ${idx === state.selectedInstanceIndex ? 'selected' : ''}>${escapeHtml(x.docName || `한글 창 ${idx + 1}`)}${x.version ? ` (한글 ${escapeHtml(x.version)})` : ''}</option>`)
+          .join('');
+      }
+    } else {
+      instRow.classList.add('hidden');
+      renderCache.instancesSig = null;
+    }
+  }
+
+  if (inst) {
+    dot.className = mismatch ? 'brand-dot warn' : 'brand-dot online';
+    $('hwpDocTitle').textContent = `${inst.docName}${inst.isModified ? ' *' : ''}`;
+    const ver = inst.version ? `한글 ${inst.version}` : inst.moniker;
+    const pages = inst.pageCount ? ` · ${inst.pageCount}쪽` : '';
+    $('hwpDocMeta').textContent = `${ver}${pages}${inst.docPath ? ` · ${inst.docPath}` : ' (저장 전 문서)'}`;
+    $('syncBtn').textContent = sess?.docId && !mismatch ? '다시 불러오기' : '문서 불러오기';
+  } else if (isManual) {
+    dot.className = 'brand-dot online';
+    $('hwpDocTitle').textContent = sess.sourceName || sess.title || '직접 연 .hwpx 문서';
+    $('hwpDocMeta').textContent = '로컬 .hwpx 파일 직접 열기 모드 (하단 [.hwpx 저장]으로 내려받기)';
+    $('syncBtn').textContent = '문서 불러오기';
+  } else if (state.hwp?.hangulInstalled === false) {
+    dot.className = 'brand-dot error';
+    $('hwpDocTitle').textContent = '한컴오피스 한글 미설치';
+    $('hwpDocMeta').textContent = '아래 [.hwpx 직접 열기]로 문서를 열어 검토할 수 있습니다';
+    $('syncBtn').textContent = '문서 불러오기';
+  } else {
+    dot.className = 'brand-dot warn';
+    $('hwpDocTitle').textContent = '열린 한글 창이 없습니다';
+    $('hwpDocMeta').textContent = '한글을 열면 자동 연결됩니다. 안 되면 한글·사이드바 실행 권한을 맞춰 주세요';
+    $('syncBtn').textContent = '문서 불러오기';
+  }
+
+  // 세션 동기화 상태 배지
+  if (pill) {
+    if (mismatch) {
+      pill.textContent = '문서 다름';
+      pill.className = 'session-pill mismatch';
+    } else if (sess?.docId) {
+      const t = fmtShortTime(sess.syncedAt);
+      pill.textContent = isManual ? '직접 열림' : (t ? `불러옴 · ${t}` : '불러옴');
+      pill.className = 'session-pill synced';
+    } else if (inst) {
+      pill.textContent = '불러오기 필요';
+      pill.className = 'session-pill unsynced';
+    } else {
+      pill.className = 'session-pill hidden';
+    }
+  }
+
+  // 문서 불일치 경고 배너
+  const mismatchBanner = $('docMismatchBanner');
+  if (mismatchBanner) {
+    if (mismatch) {
+      $('docMismatchDesc').textContent = `불러온 문서(${sess.sourceName})와 현재 한글 창(${inst.docName})이 다릅니다. 안전을 위해 한글 반영이 일시 차단됩니다.`;
+      mismatchBanner.classList.remove('hidden');
+    } else {
+      mismatchBanner.classList.add('hidden');
+    }
+  }
+
+  // 한글 적용 실패 재시도 배너
+  const retryBanner = $('hwpRetryBanner');
+  if (retryBanner) {
+    if (state.hwpSyncNeeded) {
+      $('hwpRetryDesc').textContent = state.hwpSyncNeeded.message || '제안은 저장되었으나 한글 반영이 완료되지 않았습니다.';
+      retryBanner.classList.remove('hidden');
+    } else {
+      retryBanner.classList.add('hidden');
+    }
+  }
+
+  // AI 엔진 칩 (비개발자 친화 라벨)
+  const cx = state.codex;
+  const cxDot = $('codexDot');
+  if (cx?.status === 'running') {
+    cxDot.className = 'chip-dot online';
+    $('codexLabel').textContent = 'AI 엔진 준비됨';
+  } else if (cx?.status === 'starting') {
+    cxDot.className = 'chip-dot warn';
+    $('codexLabel').textContent = 'AI 엔진 시작 중';
+  } else if (cx?.status === 'error') {
+    cxDot.className = 'chip-dot error';
+    $('codexLabel').textContent = 'AI 엔진 오류';
+  } else {
+    cxDot.className = 'chip-dot';
+    $('codexLabel').textContent = 'AI 엔진 중지됨';
+  }
+
+  // Dock button
+  const dockBtn = $('dockToggleBtn');
+  const dockEnabled = Boolean(state.dock?.enabled);
+  dockBtn.classList.toggle('active', dockEnabled);
+  dockBtn.setAttribute('aria-pressed', String(dockEnabled));
+  dockBtn.title = dockEnabled ? '한글 창 자동 도킹 켜짐 (클릭해 끄기)' : '한글 창 자동 도킹 꺼짐 (클릭해 켜기)';
+
+  // Security module hint
+  const sec = state.hwp?.securityModule;
+  $('securityModuleHint').textContent = sec
+    ? `등록됨: ${sec} (${state.hwp.securityModulePath})`
+    : '미등록 (한글 접근 시 보안 승인창이 뜰 수 있습니다. DLL을 등록하면 팝업 없이 동작합니다.)';
+
+  // Codex log box (변경 시에만 갱신)
+  const nextLogText = cx?.logs?.length
+    ? cx.logs.map((l) => `[${fmtTime(l.at)}] ${l.text}`).join('\n')
+    : (cx?.lastError || '');
+  if (nextLogText && renderCache.codexLogsSig !== nextLogText) {
+    renderCache.codexLogsSig = nextLogText;
+    const logBox = $('codexLogBox');
+    const wasNearBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 24;
+    logBox.textContent = nextLogText;
+    if (wasNearBottom) logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  // 선택 영역 감지 버튼 (문서 전체 모드에서는 실제 선택이 감지됐을 때만 노출)
+  const capBtn = $('captureSelectionBtn');
+  if (capBtn) {
+    const hasHwpInst = Boolean(inst);
+    const hwpHasSel = Boolean(inst?.hasSelection);
+    const showInDocMode = state.scope === 'document' && hasHwpInst && hwpHasSel;
+    capBtn.classList.toggle('hidden', !showInDocMode);
+    capBtn.disabled = !hasHwpInst || state.busy;
+    capBtn.classList.toggle('has-hwp-sel', hwpHasSel);
+  }
+  const recapBtn = $('recaptureSelectionBtn');
+  if (recapBtn) {
+    recapBtn.disabled = !inst || state.busy;
+  }
+
+  // 수동 .hwpx 저장 버튼
+  const dlBtn = $('downloadHwpxBtn');
+  if (dlBtn) {
+    const showDownload = Boolean(sess?.docId && (!inst || isManual));
+    dlBtn.classList.toggle('hidden', !showDownload);
+    dlBtn.disabled = state.busy;
+  }
+
+  // 검토 요청 버튼 및 비활성 사유 안내
+  const running = isRequestRunning();
+  const reviewBtn = $('reviewBtn');
+  const reasonEl = $('reviewReasonHint');
+  let disabledReason = '';
+  if (running) {
+    reviewBtn.disabled = true;
+    reviewBtn.textContent = '검토 진행 중...';
+  } else if (!sess?.docId) {
+    reviewBtn.disabled = true;
+    reviewBtn.textContent = state.scope === 'selection' ? '선택 영역 AI 검토' : 'AI 검토 요청';
+    disabledReason = inst
+      ? '먼저 상단에서 [문서 불러오기]를 눌러 현재 한글 문서를 가져와 주세요.'
+      : '한글에서 문서를 열거나 [.hwpx 직접 열기]로 문서를 불러와 주세요.';
+  } else if (state.scope === 'selection' && !state.selection?.text) {
+    reviewBtn.disabled = true;
+    reviewBtn.textContent = '선택 영역 AI 검토';
+    disabledReason = '한글 본문에서 검토할 문장을 드래그한 뒤 [다시 가져오기]를 눌러 주세요.';
+  } else {
+    reviewBtn.disabled = state.busy;
+    reviewBtn.textContent = state.scope === 'selection' ? '선택 영역 AI 검토' : 'AI 검토 요청';
+  }
+
+  if (reasonEl) {
+    if (disabledReason) {
+      reasonEl.textContent = disabledReason;
+      reasonEl.classList.remove('hidden');
+    } else {
+      reasonEl.classList.add('hidden');
+    }
+  }
+
+  const confirmFolderBtn = $('confirmFolderFilesBtn');
+  if (confirmFolderBtn && state.folderScan) {
+    confirmFolderBtn.disabled = state.folderScan.checkedPaths.size === 0 || state.busy;
+  }
+
+  hydrateSettingsFromState();
+  renderSelectionUI();
+  renderAttachments();
+  renderComposerCollapse();
 }
 
 // ── 폴더 트리 선택 패널 헬퍼 ──
@@ -213,10 +557,10 @@ function renderFolderPickerNode(node, scan, depth = 0) {
 
   return `
     <div class="tree-row tree-dir" style="--depth:${depth}">
-      <button type="button" class="tree-caret fp-dir-toggle" data-dir="${escapeHtml(dirKey)}">${collapsed ? '▸' : '▾'}</button>
+      <button type="button" class="tree-caret fp-dir-toggle" data-dir="${escapeHtml(dirKey)}" aria-label="${escapeHtml(node.name)} 폴더 ${collapsed ? '펼치기' : '접기'}" aria-expanded="${!collapsed}">${collapsed ? SVG_CHEVRON_RIGHT : SVG_CHEVRON_DOWN}</button>
       <label class="attach-check-label">
         <input type="checkbox" class="fp-dir-cb" data-dir="${escapeHtml(dirKey)}" ${allChecked ? 'checked' : ''} data-indeterminate="${partial ? '1' : '0'}" />
-        <span class="tree-folder-icon">📁</span>
+        <span class="tree-folder-icon">${SVG_FOLDER}</span>
         <span class="tree-folder-name">${escapeHtml(node.name)}</span>
       </label>
       <span class="tree-size">${checkedCount}/${visibleFiles.length}</span>
@@ -243,15 +587,49 @@ function renderFolderPicker() {
   const scan = state.folderScan;
   if (!scan) {
     box.classList.add('hidden');
+    renderCache.folderPickerSig = null;
     return;
   }
 
   box.classList.remove('hidden');
+  $('folderTruncatedWarn')?.classList.toggle('hidden', !scan.truncated);
+
+  const visibleFiles = collectVisibleTreeFiles(scan.tree, scan.filterExt, []);
+  const visibleCheckedCount = visibleFiles.filter((f) => scan.checkedPaths.has(f.fullPath)).length;
+  const totalCheckedCount = scan.checkedPaths.size;
+  const hiddenCheckedCount = Math.max(0, totalCheckedCount - visibleCheckedCount);
+
+  const hiddenNote = $('folderHiddenNote');
+  if (hiddenNote) {
+    if (scan.filterExt !== 'all' && hiddenCheckedCount > 0) {
+      $('folderHiddenNoteText').textContent = `다른 형식 ${hiddenCheckedCount}개도 함께 선택됨 (총 ${totalCheckedCount}개)`;
+      hiddenNote.classList.remove('hidden');
+    } else {
+      hiddenNote.classList.add('hidden');
+    }
+  }
+
+  $('folderSelectedCount').textContent = scan.filterExt !== 'all' && hiddenCheckedCount > 0
+    ? `현재 ${visibleCheckedCount}개 · 총 ${totalCheckedCount}개 선택`
+    : `${totalCheckedCount}개 선택됨`;
+  const confirmBtn = $('confirmFolderFilesBtn');
+  confirmBtn.disabled = totalCheckedCount === 0 || state.busy;
+  confirmBtn.textContent = totalCheckedCount > 0 ? `${totalCheckedCount}개 파일 추가` : '선택한 파일 추가';
+
+  const sig = JSON.stringify([
+    scan.rootPath,
+    scan.totalFiles,
+    scan.filterExt,
+    [...scan.checkedPaths].sort(),
+    [...scan.collapsedDirs].sort(),
+  ]);
+  if (renderCache.folderPickerSig === sig) return;
+  renderCache.folderPickerSig = sig;
+
   const titleEl = $('folderPickerTitle');
-  titleEl.textContent = `📁 ${scan.rootName}`;
+  titleEl.innerHTML = `${SVG_FOLDER}<span>${escapeHtml(scan.rootName)}</span>`;
   titleEl.title = scan.rootPath;
 
-  // 파일 형식 필터 칩
   const extEntries = Object.entries(scan.extCounts || {}).sort((a, b) => b[1] - a[1]);
   const filterChips = [
     `<button type="button" class="ext-chip fp-ext-chip ${scan.filterExt === 'all' ? 'active' : ''}" data-ext="all">전체 ${scan.totalFiles}</button>`,
@@ -262,22 +640,19 @@ function renderFolderPicker() {
   ];
   $('folderExtFilters').innerHTML = filterChips.join('');
 
-  const visibleFiles = collectVisibleTreeFiles(scan.tree, scan.filterExt, []);
   $('folderVisibleHint').textContent = scan.filterExt === 'all'
     ? `하위 폴더 ${scan.folderCount}개 · 총 ${scan.totalFiles}개 파일`
     : `${scan.filterExt.replace(/^\./, '').toUpperCase()} 파일 ${visibleFiles.length}개 표시 중`;
 
   const treeEl = $('folderTreeList');
+  const prevScrollTop = treeEl.scrollTop;
   treeEl.innerHTML = renderFolderPickerNode(scan.tree, scan, 0)
     || `<div class="hint" style="padding:8px;text-align:center;">표시할 파일이 없습니다.</div>`;
 
   treeEl.querySelectorAll('input[data-indeterminate="1"]').forEach((cb) => {
     cb.indeterminate = true;
   });
-
-  const selCount = scan.checkedPaths.size;
-  $('folderSelectedCount').textContent = `${selCount}개 선택됨`;
-  $('confirmFolderFilesBtn').disabled = selCount === 0 || state.busy;
+  treeEl.scrollTop = prevScrollTop;
 }
 
 // ── 첨부 완료된 참고 자료 트리 렌더링 ──
@@ -329,7 +704,7 @@ function renderAttachedFileRow(a, depth, dis) {
         <span class="attach-ext">${escapeHtml(ext)}</span>
         <span class="attach-name">${escapeHtml(displayTitle)}</span>
       </label>
-      <button class="attach-del-btn" data-aid="${escapeHtml(a.aid)}" title="참고 자료 삭제" ${dis}>✕</button>
+      <button type="button" class="attach-del-btn" data-aid="${escapeHtml(a.aid)}" aria-label="${escapeHtml(displayTitle)} 참고 자료 삭제" title="참고 자료 삭제" ${dis}>${SVG_CLOSE}</button>
     </div>
   `;
 }
@@ -348,15 +723,15 @@ function renderAttachedDirNode(dirNode, depth, dis) {
 
     html += `
       <div class="tree-row tree-dir attach-dir-row" style="--depth:${depth}">
-        <button type="button" class="tree-caret attach-dir-toggle" data-dir="${escapeHtml(sub.key)}">${collapsed ? '▸' : '▾'}</button>
+        <button type="button" class="tree-caret attach-dir-toggle" data-dir="${escapeHtml(sub.key)}" aria-label="${escapeHtml(sub.name)} 폴더 ${collapsed ? '펼치기' : '접기'}" aria-expanded="${!collapsed}">${collapsed ? SVG_CHEVRON_RIGHT : SVG_CHEVRON_DOWN}</button>
         <label class="attach-check-label">
           <input type="checkbox" class="attach-dir-cb" data-aids="${escapeHtml(aids.join(','))}" ${allSel ? 'checked' : ''} data-indeterminate="${partial ? '1' : '0'}" ${dis} />
-          <span class="tree-folder-icon">📁</span>
+          <span class="tree-folder-icon">${SVG_FOLDER}</span>
           <span class="tree-folder-name">${escapeHtml(sub.name)}</span>
         </label>
         <div class="attach-dir-right">
           <span class="tree-size">${selCount}/${aids.length}</span>
-          <button type="button" class="attach-del-btn attach-dir-del-btn" data-aids="${escapeHtml(aids.join(','))}" data-dir-name="${escapeHtml(sub.name)}" title="이 폴더(경로)의 파일 ${aids.length}건 삭제" ${dis}>✕</button>
+          <button type="button" class="attach-del-btn attach-dir-del-btn" data-aids="${escapeHtml(aids.join(','))}" data-dir-name="${escapeHtml(sub.name)}" aria-label="${escapeHtml(sub.name)} 폴더의 파일 ${aids.length}건 삭제" title="이 폴더의 파일 ${aids.length}건 삭제" ${dis}>${SVG_CLOSE}</button>
         </div>
       </div>
     `;
@@ -372,11 +747,11 @@ function renderAttachedDirNode(dirNode, depth, dis) {
 }
 
 function renderAttachments() {
-  renderFolderPicker();
   const list = state.attachments || [];
   const countEl = $('attachCount');
   const filterBar = $('attachFilterBar');
   const listEl = $('attachList');
+  const dropHint = $('attachDropHint');
   if (!countEl || !listEl) return;
 
   const activeIds = new Set(list.map((a) => a.aid));
@@ -397,6 +772,15 @@ function renderAttachments() {
   countEl.textContent = list.length ? `${selectedCount}/${list.length}` : '0';
   countEl.classList.toggle('has-items', selectedCount > 0);
 
+  if (dropHint) {
+    dropHint.classList.toggle('hidden', list.length > 0 || Boolean(state.folderScan));
+  }
+
+  const presetAttachHint = $('presetAttachHint');
+  if (presetAttachHint) {
+    presetAttachHint.classList.toggle('hidden', !(state.activePresetId === 'compare' && list.length === 0));
+  }
+
   const clearAllBtn = $('clearAllAttachBtn');
   if (clearAllBtn) {
     clearAllBtn.classList.toggle('hidden', list.length === 0);
@@ -405,16 +789,19 @@ function renderAttachments() {
 
   if (!list.length) {
     state.attachExtFilter = 'all';
-    if (filterBar) {
+    if (filterBar && renderCache.attachFilterSig !== 'empty') {
       filterBar.classList.add('hidden');
       filterBar.innerHTML = '';
+      renderCache.attachFilterSig = 'empty';
     }
-    listEl.classList.add('hidden');
-    listEl.innerHTML = '';
+    if (renderCache.attachListSig !== 'empty') {
+      listEl.classList.add('hidden');
+      listEl.innerHTML = '';
+      renderCache.attachListSig = 'empty';
+    }
     return;
   }
 
-  // 첨부 목록 형식별 카운트 및 필터 칩
   const extCounts = {};
   for (const a of list) {
     const ext = fileExtLower(a.origName || a.name) || '.etc';
@@ -426,25 +813,40 @@ function renderAttachments() {
   }
 
   if (filterBar) {
-    if (extEntries.length >= 2) {
-      filterBar.classList.remove('hidden');
-      filterBar.innerHTML = [
-        `<button type="button" class="ext-chip att-ext-chip ${state.attachExtFilter === 'all' ? 'active' : ''}" data-ext="all">전체 ${list.length}</button>`,
-        ...extEntries.map(([ext, cnt]) => {
-          const label = ext.replace(/^\./, '').toUpperCase();
-          return `<button type="button" class="ext-chip att-ext-chip ${state.attachExtFilter === ext ? 'active' : ''}" data-ext="${escapeHtml(ext)}">${escapeHtml(label)} ${cnt}</button>`;
-        }),
-      ].join('');
-    } else {
-      filterBar.classList.add('hidden');
-      filterBar.innerHTML = '';
+    const filterSig = JSON.stringify([list.length, state.attachExtFilter, extEntries]);
+    if (renderCache.attachFilterSig !== filterSig) {
+      renderCache.attachFilterSig = filterSig;
+      if (extEntries.length >= 2) {
+        filterBar.classList.remove('hidden');
+        filterBar.innerHTML = [
+          `<button type="button" class="ext-chip att-ext-chip ${state.attachExtFilter === 'all' ? 'active' : ''}" data-ext="all">전체 ${list.length}</button>`,
+          ...extEntries.map(([ext, cnt]) => {
+            const label = ext.replace(/^\./, '').toUpperCase();
+            return `<button type="button" class="ext-chip att-ext-chip ${state.attachExtFilter === ext ? 'active' : ''}" data-ext="${escapeHtml(ext)}">${escapeHtml(label)} ${cnt}</button>`;
+          }),
+        ].join('');
+      } else {
+        filterBar.classList.add('hidden');
+        filterBar.innerHTML = '';
+      }
     }
   }
+
+  const listSig = JSON.stringify([
+    state.attachExtFilter,
+    state.busy,
+    [...state.selectedAids].sort(),
+    [...state.attachCollapsedDirs].sort(),
+    list.map((a) => [a.aid, a.name, a.origName, a.relPath, a.rootName, a.size, a.sourcePath]),
+  ]);
+  if (renderCache.attachListSig === listSig) return;
+  renderCache.attachListSig = listSig;
 
   const filtered = state.attachExtFilter === 'all'
     ? list
     : list.filter((a) => (fileExtLower(a.origName || a.name) || '.etc') === state.attachExtFilter);
 
+  const prevScrollTop = listEl.scrollTop;
   listEl.classList.remove('hidden');
   const dis = state.busy ? 'disabled' : '';
   const tree = buildAttachedTree(filtered);
@@ -452,55 +854,48 @@ function renderAttachments() {
   listEl.querySelectorAll('input[data-indeterminate="1"]').forEach((cb) => {
     cb.indeterminate = true;
   });
+  listEl.scrollTop = prevScrollTop;
 }
 
 function formatTargetRef(target) {
   if (!target?.ref) return '';
   const refs = Array.isArray(target.refs) && target.refs.length ? target.refs : [target.ref];
-  if (refs.length > 1) return `${refs[0]}~${refs[refs.length - 1]} (${refs.length}문단)`;
-  return target.start != null && target.end != null ? `${refs[0]} (${target.start}~${target.end})` : refs[0];
+  if (refs.length > 1) return `${formatRefLabel(refs[0])}~${formatRefLabel(refs[refs.length - 1])} (${refs.length}문단)`;
+  return formatRefLabel(refs[0]);
 }
 
 function renderSelectionUI() {
   document.querySelectorAll('#scopeToggle .scope-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.scope === state.scope);
+    const active = btn.dataset.scope === state.scope;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
   });
 
   const box = $('selectionBox');
-  const reviewBtn = $('reviewBtn');
   if (!box) return;
 
   if (state.scope === 'selection') {
     box.classList.remove('hidden');
-    reviewBtn.textContent = '선택 영역 검토 요청';
     const sel = state.selection;
     if (sel?.text) {
       $('selectionMetaBadge').textContent = `${sel.lineCount || 1}줄 · ${sel.charCount || sel.text.length}자`;
       const refBadge = $('selectionRefBadge');
-      if (sel.matched && sel.target) {
-        refBadge.textContent = formatTargetRef(sel.target);
-        refBadge.classList.remove('hidden');
-      } else {
-        refBadge.textContent = '텍스트 기준';
-        refBadge.classList.remove('hidden');
-      }
+      refBadge.textContent = sel.matched && sel.target ? formatTargetRef(sel.target) : '텍스트 기준';
+      refBadge.classList.remove('hidden');
       $('selectionPreview').textContent = sel.text;
       $('selectionPreview').classList.remove('empty');
       $('clearSelectionBtn').classList.remove('hidden');
     } else {
       $('selectionMetaBadge').textContent = '선택 영역 없음';
       $('selectionRefBadge').classList.add('hidden');
-      $('selectionPreview').textContent = '한글에서 검토할 문장이나 문단을 드래그한 뒤 [선택 영역 가져오기]를 눌러 주세요.';
+      $('selectionPreview').textContent = '한글에서 검토할 문장이나 문단을 드래그한 뒤 [다시 가져오기]를 눌러 주세요.';
       $('selectionPreview').classList.add('empty');
       $('clearSelectionBtn').classList.add('hidden');
     }
   } else {
     box.classList.add('hidden');
-    reviewBtn.textContent = 'Codex 검토 요청';
   }
 }
-
-let renderedQuestionId = null;
 
 function getPendingQuestion(req) {
   if (!req) return null;
@@ -511,9 +906,36 @@ function getPendingQuestion(req) {
   return req.question || null;
 }
 
+function updateElapsedTicker(latest) {
+  const elapsedEl = $('reqElapsed');
+  if (!elapsedEl) return;
+
+  if (!latest || !isRequestRunning(latest)) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+    elapsedEl.textContent = '';
+    return;
+  }
+
+  const key = latest.rid ?? 'current';
+  if (!state.requestStartMap.has(key)) {
+    const parsed = latest.createdAt ? Date.parse(latest.createdAt) : NaN;
+    state.requestStartMap.set(key, Number.isFinite(parsed) ? parsed : Date.now());
+  }
+  const startedAt = state.requestStartMap.get(key);
+  const paint = () => {
+    elapsedEl.textContent = fmtElapsed(Date.now() - startedAt);
+  };
+  paint();
+  if (!elapsedTimer) {
+    elapsedTimer = setInterval(() => {
+      if (!document.hidden) paint();
+    }, 1000);
+  }
+}
+
 function renderActiveRequest() {
-  const reqs = state.requests || [];
-  const latest = reqs.length ? reqs[reqs.length - 1] : null;
+  const latest = getLatestRequest();
   const activeCard = $('activeRequestCard');
   const summaryCard = $('summaryCard');
 
@@ -521,33 +943,47 @@ function renderActiveRequest() {
     activeCard.classList.add('hidden');
     summaryCard.classList.add('hidden');
     renderedQuestionId = null;
+    updateElapsedTicker(null);
     return;
   }
 
   const isAwaiting = latest.status === 'awaiting_answer' || latest.status === 'waiting';
-  const isRunning = ['pending', 'working', 'waiting', 'awaiting_answer', 'queued'].includes(latest.status);
-  if (isRunning) {
+  const running = isRequestRunning(latest);
+  updateElapsedTicker(latest);
+
+  if (running) {
     activeCard.classList.remove('hidden');
     const badge = $('reqStatusBadge');
+    const statusText = $('reqStatusText');
+
     if (isAwaiting) {
-      badge.textContent = '답변 대기';
+      statusText.textContent = '답변 대기';
       badge.className = 'badge badge-pending';
       $('reqTitle').textContent = 'AI가 확인 질문을 보냈습니다';
     } else if (latest.status === 'pending' || latest.status === 'queued') {
-      badge.textContent = '대기 중';
+      statusText.textContent = '대기 중';
       badge.className = 'badge badge-pending';
-      $('reqTitle').textContent = 'Codex 실행기가 요청을 맡는 중...';
+      $('reqTitle').textContent = 'AI 엔진이 요청을 준비하는 중...';
     } else {
-      badge.textContent = '검토 중';
+      statusText.textContent = '검토 중';
       badge.className = 'badge badge-working';
-      $('reqTitle').textContent = 'Codex가 문서를 읽고 제안을 작성 중...';
+      $('reqTitle').textContent = 'AI가 문서를 읽고 제안을 작성 중...';
     }
 
     const actList = $('activityList');
     const acts = (Array.isArray(state.activity) ? state.activity : []).slice(-8);
-    actList.innerHTML = acts.length
-      ? acts.map((a) => `<div class="activity-item"><span class="activity-time">${fmtTime(a.at)}</span><span>${escapeHtml(a.label || a.text || a.detail || a.tool || '')}</span></div>`).join('')
-      : `<div class="hint">${isAwaiting ? '아래 질문에 답하면 검토를 이어서 진행합니다.' : '작업 내역을 기다리는 중입니다...'}</div>`;
+    const activitySig = JSON.stringify([
+      isAwaiting,
+      acts.map((a) => [a.at, a.label || a.text || a.detail || a.tool || '']),
+    ]);
+    if (renderCache.activitySig !== activitySig) {
+      renderCache.activitySig = activitySig;
+      const wasNearBottom = actList.scrollHeight - actList.scrollTop - actList.clientHeight < 20;
+      actList.innerHTML = acts.length
+        ? acts.map((a) => `<div class="activity-item"><span class="activity-time">${fmtTime(a.at)}</span><span>${escapeHtml(a.label || a.text || a.detail || a.tool || '')}</span></div>`).join('')
+        : `<div class="hint">${isAwaiting ? '아래 질문에 답하면 검토를 이어서 진행합니다.' : '작업 내역을 기다리는 중입니다...'}</div>`;
+      if (wasNearBottom) actList.scrollTop = actList.scrollHeight;
+    }
 
     const q = getPendingQuestion(latest);
     const qBox = $('questionBox');
@@ -562,6 +998,11 @@ function renderActiveRequest() {
         choicesEl.innerHTML = options
           .map((c, idx) => `<button type="button" class="choice-btn" data-choice="${escapeHtml(c)}"><span class="choice-num">${idx + 1}</span><span>${escapeHtml(c)}</span></button>`)
           .join('');
+        qBox.classList.remove('just-arrived');
+        void qBox.offsetWidth;
+        qBox.classList.add('just-arrived');
+        qBox.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+        showAlert('AI가 확인 질문을 보냈습니다. 답변을 선택하거나 입력해 주세요.', 'info', 4500);
       }
     } else {
       qBox.classList.add('hidden');
@@ -572,12 +1013,115 @@ function renderActiveRequest() {
     renderedQuestionId = null;
   }
 
-  if (!isRunning && (latest.summary || latest.error)) {
+  const dismissed = state.dismissedSummaryRid != null && state.dismissedSummaryRid === latest.rid;
+  if (!running && !dismissed && (latest.summary || latest.error)) {
+    const isErr = Boolean(latest.error);
+    summaryCard.classList.toggle('is-error', isErr);
     summaryCard.classList.remove('hidden');
-    $('summaryText').textContent = latest.error ? `오류: ${latest.error}` : latest.summary;
+    $('summaryTitle').textContent = isErr ? 'AI 검토 실패' : 'AI 검토 요약';
+    $('summaryText').textContent = isErr ? String(latest.error) : String(latest.summary);
+    $('summaryErrorActions')?.classList.toggle('hidden', !isErr);
   } else {
     summaryCard.classList.add('hidden');
   }
+}
+
+// ── 어절·숫자 단위 인라인 Redline Diff ──
+function tokenizeForDiff(str) {
+  return String(str ?? '').match(/(\s+|\d+(?:,\d+)*(?:\.\d+)?|[A-Za-z0-9_]+|[가-힣]+|[^\s])/g) || [];
+}
+
+function computeTokenLcs(a, b) {
+  const n = a.length;
+  const m = b.length;
+  if (n * m > 20000) return null; // 매우 긴 문단은 문단 비교 폴백
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      if (a[i] === b[j]) dp[i][j] = dp[i + 1][j + 1] + 1;
+      else dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+    }
+  }
+  const ops = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      ops.push({ kind: 'eq', text: a[i] });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      ops.push({ kind: 'del', text: a[i] });
+      i++;
+    } else {
+      ops.push({ kind: 'ins', text: b[j] });
+      j++;
+    }
+  }
+  while (i < n) ops.push({ kind: 'del', text: a[i++] });
+  while (j < m) ops.push({ kind: 'ins', text: b[j++] });
+  return ops;
+}
+
+function mergeDiffOps(ops) {
+  // 연속된 변경 블록 사이에 공백만 끼어 있으면 하나의 [삭제 묶음 + 삽입 묶음]으로 정리
+  const grouped = [];
+  let idx = 0;
+  while (idx < ops.length) {
+    if (ops[idx].kind === 'eq') {
+      grouped.push(ops[idx++]);
+      continue;
+    }
+    let delBuf = '';
+    let insBuf = '';
+    while (idx < ops.length) {
+      if (ops[idx].kind === 'del') {
+        delBuf += ops[idx++].text;
+      } else if (ops[idx].kind === 'ins') {
+        insBuf += ops[idx++].text;
+      } else if (
+        ops[idx].kind === 'eq'
+        && /^\s+$/.test(ops[idx].text)
+        && idx + 1 < ops.length
+        && ops[idx + 1].kind !== 'eq'
+      ) {
+        delBuf += ops[idx].text;
+        insBuf += ops[idx].text;
+        idx++;
+      } else {
+        break;
+      }
+    }
+    if (delBuf) grouped.push({ kind: 'del', text: delBuf });
+    if (insBuf) grouped.push({ kind: 'ins', text: insBuf });
+  }
+  const merged = [];
+  for (const op of grouped) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.kind === op.kind) prev.text += op.text;
+    else merged.push({ kind: op.kind, text: op.text });
+  }
+  return merged;
+}
+
+function renderInlineRedlineHtml(before, after) {
+  const a = tokenizeForDiff(before);
+  const b = tokenizeForDiff(after);
+  const ops = computeTokenLcs(a, b);
+  if (!ops) return null;
+
+  const eqChars = ops.filter((o) => o.kind === 'eq' && o.text.trim()).reduce((acc, o) => acc + o.text.length, 0);
+  const maxChars = Math.max(before.trim().length, after.trim().length, 1);
+  // 65% 이상 전면 재작성된 문단은 전/후 2단 블록이 더 읽기 쉬움
+  if (eqChars / maxChars < 0.35) return null;
+
+  const merged = mergeDiffOps(ops);
+  const html = merged.map((seg) => {
+    if (seg.kind === 'eq') return escapeHtml(seg.text);
+    if (seg.kind === 'del') return `<del class="diff-tok-del">${escapeHtml(seg.text)}</del>`;
+    return `<ins class="diff-tok-ins">${escapeHtml(seg.text)}</ins>`;
+  }).join('');
+  return `<div class="diff-block"><div class="diff-inline">${html}</div></div>`;
 }
 
 function firstLineSnippet(raw) {
@@ -604,6 +1148,14 @@ function getLocateSnippets(p) {
   };
 }
 
+function getMemoLocateSnippet(m) {
+  const quoted = firstLineSnippet(m.quote || m.anchorText || m.excerpt || '');
+  if (quoted) return quoted;
+  const text = String(m.text || '');
+  const match = /["“'‘]([^"”'’]{4,60})["”'’]/.exec(text);
+  return match ? match[1].trim() : '';
+}
+
 function isEditableProposal(p) {
   return p.status === 'pending' && (p.type === 'replace' || p.type === 'insert');
 }
@@ -616,14 +1168,19 @@ function renderProposalDiff(p) {
       <div class="diff-block">
         ${del ? `<div class="diff-del">${escapeHtml(del)}</div>` : ''}
         <div class="proposal-edit-wrap">
-          <textarea class="proposal-edit-input" id="proposalEditTextarea" rows="3" placeholder="직접 수정할 문구를 입력하세요...">${escapeHtml(state.editingProposal.value)}</textarea>
+          <label class="sr-only" for="proposalEditTextarea">제안 문구 직접 수정</label>
+          <textarea class="proposal-edit-input" id="proposalEditTextarea" rows="3" placeholder="직접 수정할 문구를 입력하세요... (Ctrl+Enter 저장, Esc 취소)">${escapeHtml(state.editingProposal.value)}</textarea>
         </div>
       </div>
     `;
   }
   if (p.type === 'replace') {
-    const del = p.find ?? p.original ?? '';
-    const ins = p.replace ?? '';
+    const del = String(p.find ?? p.original ?? '');
+    const ins = String(p.replace ?? '');
+    if (del && ins) {
+      const inlineHtml = renderInlineRedlineHtml(del, ins);
+      if (inlineHtml) return inlineHtml;
+    }
     return `
       <div class="diff-block">
         ${del ? `<div class="diff-del">${escapeHtml(del)}</div>` : ''}
@@ -642,10 +1199,9 @@ function renderProposalDiff(p) {
   return `<div class="diff-block"><div class="diff-info">${escapeHtml(detail)}</div></div>`;
 }
 
-function renderProposals() {
+function updateProposalCounts() {
   const proposals = state.proposals || [];
   const memos = state.memos || [];
-
   const pending = proposals.filter((p) => p.status === 'pending');
   const applied = proposals.filter((p) => p.status === 'applied');
   const rejected = proposals.filter((p) => p.status === 'rejected' || p.status === 'undone');
@@ -655,49 +1211,131 @@ function renderProposals() {
   $('cntRejected').textContent = rejected.length;
   $('cntMemos').textContent = memos.length;
 
-  const hasHwp = Boolean(state.hwp?.instances?.length);
-
-  // Bulk actions
+  const mismatch = isDocumentMismatched();
   const bulk = $('bulkActions');
   bulk.classList.toggle('hidden', state.filter !== 'pending' || pending.length === 0);
-  $('applyAllBtn').disabled = state.busy;
+  $('applyAllBtn').disabled = state.busy || mismatch;
   $('rejectAllBtn').disabled = state.busy;
 
   const memoBulk = $('memoBulkActions');
   if (memoBulk) {
     memoBulk.classList.toggle('hidden', state.filter !== 'memos' || memos.length === 0);
-    $('deleteAllMemosBtn').disabled = state.busy;
+    $('deleteAllMemosBtn').disabled = state.busy || mismatch;
   }
 
+  return { pending, applied, rejected, memos };
+}
+
+function renderOnboardingEmptyHtml() {
+  return `
+    <div class="empty-state onboarding-state">
+      <div class="empty-icon">${SVG_DOC_CHECK}</div>
+      <div class="empty-title">한글 문서를 불러와 AI 검토를 시작하세요</div>
+      <ol class="onboarding-steps">
+        <li>한글에서 문서를 열고 상단 <strong>[문서 불러오기]</strong>를 누릅니다.</li>
+        <li>필요하면 참고 자료를 추가한 뒤 <strong>[AI 검토 요청]</strong>을 실행합니다.</li>
+        <li>도착한 제안을 항목별로 확인·수정해 원하는 내용만 <strong>[반영]</strong>합니다.</li>
+      </ol>
+      <div class="empty-safety-note">반영 전 원본 문서는 <code>data/backups/</code>에 자동 백업됩니다.</div>
+    </div>`;
+}
+
+function renderCompletionCardHtml(appliedCount, rejectedCount, hasHwp) {
+  const nextStep = hasHwp
+    ? '한글 문서에서 내용을 확인한 뒤 <strong>Ctrl+S</strong>로 저장해 마무리하세요.'
+    : '하단의 <strong>[.hwpx 저장]</strong> 버튼을 눌러 수정본 파일을 내려받으세요.';
+  const backupLine = appliedCount > 0
+    ? '원본 파일은 <code>data/backups/</code>에 안전하게 자동 백업되었습니다. '
+    : '';
+  return `
+    <div class="completion-card">
+      <div class="completion-head">${SVG_CHECK_CIRCLE}<span>모든 수정 제안을 검토했습니다</span></div>
+      <div class="completion-stats">반영 <strong>${appliedCount}건</strong> · 거절 <strong>${rejectedCount}건</strong></div>
+      <div class="completion-note">${backupLine}${nextStep}</div>
+      <div class="completion-actions">
+        <button type="button" class="btn btn-xs btn-primary" id="startNewReviewBtn">새 검토 시작</button>
+        ${appliedCount > 0 ? '<button type="button" class="btn btn-xs btn-secondary" id="viewAppliedTabBtn">반영 목록 보기</button>' : ''}
+      </div>
+    </div>`;
+}
+
+function renderProposals() {
+  const { pending, applied, rejected, memos } = updateProposalCounts();
+  const hasHwp = Boolean(getActiveHwpInstance());
+  const mismatch = isDocumentMismatched();
   const container = $('proposalList');
+
+  const editKey = state.editingProposal
+    ? `${state.editingProposal.pid}:${state.editingProposal.field}`
+    : '';
+  const busyPropKey = state.busyProposal
+    ? `${state.busyProposal.pid}:${state.busyProposal.action}`
+    : '';
+  const visibleData = state.filter === 'memos'
+    ? memos.map((m) => [m.id, m.number, m.ref, m.author, m.by, m.text, m.quote, m.anchorText])
+    : (state.filter === 'pending' ? pending : state.filter === 'applied' ? applied : rejected).map((p) => [
+        p.pid,
+        p.status,
+        p.type,
+        p.ref,
+        p.afterRef,
+        p.find,
+        p.original,
+        p.before,
+        p.replace,
+        p.text,
+        p.paragraphs,
+        p.summary,
+        p.description,
+        p.reason,
+        p.editedAt,
+      ]);
+
+  const proposalsSig = JSON.stringify([
+    state.filter,
+    state.session?.docId || '',
+    hasHwp,
+    mismatch,
+    state.busy,
+    busyPropKey,
+    editKey,
+    applied.length,
+    rejected.length,
+    visibleData,
+  ]);
+  if (renderCache.proposalsSig === proposalsSig) return;
+  renderCache.proposalsSig = proposalsSig;
 
   if (state.filter === 'memos') {
     if (!memos.length) {
-      container.innerHTML = `<div class="empty-state"><div class="empty-title">검토 메모가 없습니다</div></div>`;
+      container.innerHTML = `<div class="empty-state"><div class="empty-title">검토 메모가 없습니다</div><div class="empty-desc">확인이 필요한 사항이 있으면 AI가 이곳에 메모를 남깁니다.</div></div>`;
       return;
     }
     const dis = state.busy ? 'disabled' : '';
     container.innerHTML = memos
-      .map(
-        (m) => `
+      .map((m) => {
+        const refLabel = m.ref ? formatRefLabel(m.ref) : '';
+        const locateSnippet = getMemoLocateSnippet(m);
+        return `
       <article class="proposal-card">
         <div class="proposal-head">
           <div class="proposal-tags">
             <span class="badge badge-type">메모${m.number != null ? ` #${escapeHtml(m.number)}` : ''}</span>
-            ${m.ref ? `<span class="badge badge-ref">${escapeHtml(m.ref)}</span>` : ''}
+            ${refLabel ? `<span class="meta-ref" title="${escapeHtml(m.ref)}">${escapeHtml(refLabel)}</span>` : ''}
           </div>
           <span class="hint">${escapeHtml(m.author || m.by || 'AI')}</span>
         </div>
         <div class="diff-block"><div class="diff-info">${escapeHtml(m.text || '')}</div></div>
-        ${m.id ? `
         <div class="proposal-actions">
-          <div></div>
-          <div class="proposal-actions-right">
-            <button class="btn btn-xs btn-danger-ghost memo-delete-btn" data-memo-id="${escapeHtml(m.id)}" ${dis}>삭제</button>
+          <div>
+            ${locateSnippet && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-text="${escapeHtml(locateSnippet)}" data-alt-text="">한글에서 위치 보기</button>` : ''}
           </div>
-        </div>` : ''}
-      </article>`
-      )
+          <div class="proposal-actions-right">
+            ${m.id ? `<button type="button" class="btn btn-xs btn-danger-ghost memo-delete-btn" data-memo-id="${escapeHtml(m.id)}" ${dis || (mismatch ? 'disabled' : '')}>삭제</button>` : ''}
+          </div>
+        </div>
+      </article>`;
+      })
       .join('');
     return;
   }
@@ -706,23 +1344,21 @@ function renderProposals() {
 
   if (!list.length) {
     if (!state.session?.docId) {
-      container.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-icon">✦</div>
-          <div class="empty-title">한글 문서를 불러와 AI 검토를 시작하세요</div>
-          <div class="empty-desc">
-            Codex가 MCP로 문서를 읽고 수정 제안을 생성합니다.<br />
-            각 제안을 확인한 뒤 원하는 항목만 선택해 한글에 반영할 수 있습니다.
-          </div>
-        </div>`;
+      container.innerHTML = renderOnboardingEmptyHtml();
+    } else if (state.filter === 'pending' && (applied.length > 0 || rejected.length > 0)) {
+      container.innerHTML = renderCompletionCardHtml(applied.length, rejected.length, hasHwp);
     } else {
       const msg =
         state.filter === 'pending'
           ? '대기 중인 수정 제안이 없습니다'
           : state.filter === 'applied'
-            ? '반영된 제안이 없습니다. 대기 탭에서 원하는 제안을 [반영]해 주세요.'
-            : '거절된 제안이 없습니다';
-      container.innerHTML = `<div class="empty-state"><div class="empty-title">${msg}</div></div>`;
+            ? '아직 반영된 제안이 없습니다'
+            : '거절하거나 되돌린 제안이 없습니다';
+      const desc =
+        state.filter === 'applied'
+          ? '대기 탭에서 원하는 항목의 [반영] 버튼을 눌러 적용해 보세요.'
+          : '';
+      container.innerHTML = `<div class="empty-state"><div class="empty-title">${msg}</div>${desc ? `<div class="empty-desc">${desc}</div>` : ''}</div>`;
     }
     return;
   }
@@ -730,48 +1366,54 @@ function renderProposals() {
   container.innerHTML = list
     .map((p) => {
       const typeLabel = TYPE_LABELS[p.type] || p.type;
-      const refLabel = p.ref || p.afterRef || '';
+      const rawRef = p.ref || p.afterRef || '';
+      const refLabel = formatRefLabel(rawRef);
       const loc = getLocateSnippets(p);
-      const statusBadge =
-        p.status === 'applied'
-          ? '<span class="badge badge-applied">반영됨</span>'
-          : p.status === 'rejected'
-            ? '<span class="badge badge-rejected">거절됨</span>'
-            : '<span class="badge badge-pending">대기</span>';
 
+      // 탭과 중복되는 상태 배지는 생략하고, 거절 탭 안의 '되돌림'만 구분 표시
+      const extraStatusBadge = p.status === 'undone'
+        ? '<span class="badge badge-undone">되돌림</span>'
+        : '';
+      const editedTag = p.editedAt ? '<span class="badge badge-edited">수정됨</span>' : '';
+
+      const isThisBusy = state.busyProposal && Number(state.busyProposal.pid) === Number(p.pid);
       const dis = state.busy ? 'disabled' : '';
+      const applyDis = state.busy || mismatch ? 'disabled' : '';
       const isEditing = state.editingProposal && Number(state.editingProposal.pid) === Number(p.pid);
+
       let actionButtons = '';
       if (isEditing) {
         actionButtons = `
-          <button class="btn btn-xs btn-ghost prop-edit-cancel" ${dis}>취소</button>
-          <button class="btn btn-xs btn-secondary prop-edit-save" data-pid="${p.pid}" ${dis}>저장</button>
-          <button class="btn btn-xs btn-success prop-edit-apply" data-pid="${p.pid}" ${dis}>수정 후 반영</button>
+          <button type="button" class="btn btn-xs btn-ghost prop-edit-cancel" ${dis}>취소</button>
+          <button type="button" class="btn btn-xs btn-secondary prop-edit-save" data-pid="${p.pid}" ${dis}>저장</button>
+          <button type="button" class="btn btn-xs btn-success prop-edit-apply" data-pid="${p.pid}" ${applyDis}>${isThisBusy ? '반영 중...' : '수정 후 반영'}</button>
         `;
       } else if (p.status === 'pending') {
         const editBtn = isEditableProposal(p)
-          ? `<button class="btn btn-xs btn-secondary prop-edit-start" data-pid="${p.pid}" ${dis}>수정</button>`
+          ? `<button type="button" class="btn btn-xs btn-secondary prop-edit-start" data-pid="${p.pid}" ${dis}>수정</button>`
           : '';
+        const rejectText = isThisBusy && state.busyProposal.action === 'reject' ? '거절 중...' : '거절';
+        const applyText = isThisBusy && state.busyProposal.action === 'apply' ? '반영 중...' : '반영';
         actionButtons = `
           ${editBtn}
-          <button class="btn btn-xs btn-ghost prop-action" data-pid="${p.pid}" data-action="reject" ${dis}>거절</button>
-          <button class="btn btn-xs btn-success prop-action" data-pid="${p.pid}" data-action="apply" ${dis}>반영</button>
+          <button type="button" class="btn btn-xs btn-ghost prop-action" data-pid="${p.pid}" data-action="reject" ${dis}>${rejectText}</button>
+          <button type="button" class="btn btn-xs btn-success prop-action" data-pid="${p.pid}" data-action="apply" ${applyDis}>${applyText}</button>
         `;
       } else if (p.status === 'applied') {
-        actionButtons = `<button class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="undo" ${dis}>되돌리기</button>`;
+        const undoText = isThisBusy && state.busyProposal.action === 'undo' ? '되돌리는 중...' : '되돌리기';
+        actionButtons = `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="undo" ${applyDis}>${undoText}</button>`;
       } else {
-        actionButtons = `<button class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="reopen" ${dis}>다시 열기</button>`;
+        const reopenText = isThisBusy && state.busyProposal.action === 'reopen' ? '여는 중...' : '다시 열기';
+        actionButtons = `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="reopen" ${dis}>${reopenText}</button>`;
       }
-
-      const editedTag = p.editedAt ? '<span class="badge badge-edited">수정됨</span>' : '';
 
       return `
         <article class="proposal-card status-${escapeHtml(p.status)}${isEditing ? ' is-editing' : ''}">
           <div class="proposal-head">
             <div class="proposal-tags">
               <span class="badge badge-type">${escapeHtml(typeLabel)}</span>
-              ${refLabel ? `<span class="badge badge-ref">${escapeHtml(refLabel)}</span>` : ''}
-              ${statusBadge}
+              ${refLabel ? `<span class="meta-ref" title="${escapeHtml(rawRef)}">${escapeHtml(refLabel)}</span>` : ''}
+              ${extraStatusBadge}
               ${editedTag}
             </div>
             <span class="hint">#${p.pid}</span>
@@ -780,7 +1422,7 @@ function renderProposals() {
           ${p.reason ? `<div class="proposal-reason">${escapeHtml(p.reason)}</div>` : ''}
           <div class="proposal-actions">
             <div>
-              ${loc.primary && hasHwp ? `<button class="btn btn-xs btn-ghost locate-btn" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}">한글에서 위치 보기</button>` : ''}
+              ${loc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}">한글에서 위치 보기</button>` : ''}
             </div>
             <div class="proposal-actions-right">
               ${actionButtons}
@@ -792,7 +1434,27 @@ function renderProposals() {
     .join('');
 }
 
-async function pollState() {
+function scheduleNextPoll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  if (document.hidden) return;
+  pollTimer = setTimeout(() => {
+    pollState({ background: true });
+  }, POLL_INTERVAL_MS);
+}
+
+async function pollState({ background = false } = {}) {
+  if (background && (state.busy || document.hidden)) {
+    scheduleNextPoll();
+    return;
+  }
+  if (pollInFlight) {
+    if (!background) pollQueued = true;
+    return;
+  }
+  pollInFlight = true;
+  clearTimeout(pollTimer);
+  pollTimer = null;
   try {
     const s = await api('/api/sidebar/state');
     state.hwp = s.hwp;
@@ -817,14 +1479,23 @@ async function pollState() {
     renderActiveRequest();
     if (!state.editingProposal) {
       renderProposals();
+    } else {
+      updateProposalCounts();
     }
   } catch (e) {
-    // 일시적인 폴링 오류는 조용히 표시
     console.error(e);
+  } finally {
+    pollInFlight = false;
+    if (pollQueued) {
+      pollQueued = false;
+      pollState();
+    } else {
+      scheduleNextPoll();
+    }
   }
 }
 
-async function syncFromHangul() {
+async function syncFromHangul({ newSession = false } = {}) {
   state.busy = true;
   $('syncBtn').disabled = true;
   $('syncBtn').textContent = '불러오는 중...';
@@ -833,17 +1504,24 @@ async function syncFromHangul() {
     const res = await api('/api/sidebar/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ saveFirst }),
+      body: JSON.stringify({
+        index: state.selectedInstanceIndex,
+        saveFirst,
+        newSession,
+      }),
     });
     state.session = res.session;
-    showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다 (${res.session.syncMethod})`, 'success');
+    state.hwpSyncNeeded = null;
+    state.editingProposal = null;
+    if (newSession) state.composerExpandedOverride = null;
+    const methodLabel = SYNC_METHOD_LABELS[res.session.syncMethod] || '문서 동기화 완료';
+    showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다 (${methodLabel}).`, 'success');
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error', 9000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     $('syncBtn').disabled = false;
-    $('syncBtn').textContent = '문서 불러오기';
     renderHeader();
     renderProposals();
   }
@@ -856,11 +1534,14 @@ async function captureSelection({ silentEmpty = false } = {}) {
     const res = await api('/api/sidebar/hwp/selection', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ docId: state.session?.docId || null }),
+      body: JSON.stringify({
+        index: state.selectedInstanceIndex,
+        docId: state.session?.docId || null,
+      }),
     });
     if (!res.hasSelection || !res.text) {
       if (!silentEmpty) {
-        showAlert('한글에서 드래그된 영역이 없습니다. 한글 본문에서 문장을 드래그한 뒤 다시 눌러 주세요.', 'info', 5000);
+        showAlert('한글에서 드래그된 영역이 없습니다. 한글 본문에서 문장을 드래그한 뒤 다시 눌러 주세요.', 'info', 4500);
       }
       return false;
     }
@@ -874,16 +1555,16 @@ async function captureSelection({ silentEmpty = false } = {}) {
     state.scope = 'selection';
     renderHeader();
     if (!state.session?.docId) {
-      showAlert('선택 영역을 가져왔습니다. [문서 불러오기] 후 검토를 요청해 주세요.', 'info', 6000);
+      showAlert('선택 영역을 가져왔습니다. 상단에서 [문서 불러오기] 후 검토를 요청해 주세요.', 'info', 5500);
     } else if (res.matched) {
       showAlert(`선택 영역(${formatTargetRef(res.target)})을 불러왔습니다.`, 'success', 3500);
     } else {
-      showAlert('선택 텍스트를 가져왔습니다. (최신 수정본이라면 [문서 불러오기] 후 다시 가져오면 더 정확합니다.)', 'info', 6000);
+      showAlert('선택 텍스트를 가져왔습니다. 최근 수정본이라면 [다시 불러오기] 후 가져오면 더 정확합니다.', 'info', 5500);
     }
     $('instructionInput').focus();
     return true;
   } catch (e) {
-    showAlert(e.message, 'error', 7000);
+    showAlert(e.message, 'error');
     return false;
   } finally {
     renderHeader();
@@ -892,12 +1573,12 @@ async function captureSelection({ silentEmpty = false } = {}) {
 
 async function ensureDocForAttachment() {
   if (state.session?.docId) return state.session.docId;
-  if (state.hwp?.instances?.length) {
+  if (getActiveHwpInstance()) {
     const saveFirst = $('saveFirstCheck').checked;
     const res = await api('/api/sidebar/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ saveFirst }),
+      body: JSON.stringify({ index: state.selectedInstanceIndex, saveFirst }),
     });
     state.session = res.session;
     return state.session.docId;
@@ -936,14 +1617,14 @@ async function uploadAttachmentFiles(fileList) {
     }
     await pollState();
     if (okCount && !failed.length) {
-      showAlert(`참고 자료 ${okCount}건을 첨부했습니다. [자료 대조]를 눌러 검토를 시작해 보세요.`, 'success', 4500);
+      showAlert(`참고 자료 ${okCount}건을 추가했습니다. [자료 대조]를 눌러 검토를 시작해 보세요.`, 'success', 4500);
     } else if (okCount && failed.length) {
-      showAlert(`참고 자료 ${okCount}건 첨부 완료 (실패 ${failed.length}건: ${failed[0]})`, 'info', 7000);
+      showAlert(`참고 자료 ${okCount}건 추가 완료 (실패 ${failed.length}건: ${failed[0]})`, 'info', 6500);
     } else {
-      showAlert(failed[0] || '참고 자료 첨부에 실패했습니다.', 'error', 8000);
+      showAlert(failed[0] || '참고 자료 추가에 실패했습니다.', 'error');
     }
   } catch (e) {
-    showAlert(e.message, 'error', 7000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -965,7 +1646,6 @@ async function scanAndOpenPath(explicitPath = '') {
     });
 
     if (!scan.isDirectory && scan.file) {
-      // 단일 파일은 바로 참고 자료로 등록
       const docId = await ensureDocForAttachment();
       const res = await api(`/api/sidebar/docs/${docId}/attachments/from-files`, {
         method: 'POST',
@@ -983,7 +1663,6 @@ async function scanAndOpenPath(explicitPath = '') {
       return;
     }
 
-    // 폴더는 하위 구조를 그대로 트리 선택 패널에 표시
     const allFiles = collectVisibleTreeFiles(scan.tree, 'all', []);
     state.folderScan = {
       rootPath: scan.rootPath,
@@ -997,10 +1676,10 @@ async function scanAndOpenPath(explicitPath = '') {
       checkedPaths: new Set(allFiles.map((f) => f.fullPath)),
       collapsedDirs: new Set(),
     };
-    renderAttachments();
-    showAlert(`"${scan.rootName}"에서 ${scan.totalFiles}개 파일을 찾았습니다. 형식 필터·폴더별로 선택 후 [선택한 파일 추가]를 눌러 주세요.`, 'info', 5500);
+    renderFolderPicker();
+    showAlert(`"${scan.rootName}"에서 ${scan.totalFiles}개 파일을 찾았습니다. 필요한 파일을 골라 추가해 주세요.`, 'info', 5000);
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -1038,12 +1717,13 @@ async function confirmAddFolderFiles() {
       }
     }
     state.folderScan = null;
+    renderFolderPicker();
     await pollState();
     const addedCount = (res.added || []).length;
     const truncMsg = res.truncated ? ' (문서당 최대 100건 한도 적용)' : '';
     showAlert(`폴더 구조를 유지해 참고 자료 ${addedCount}건을 추가했습니다.${truncMsg}`, 'success', 4500);
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -1063,7 +1743,7 @@ async function pickAttachmentPathFromExplorer() {
     if (res.cancelled || !res.path) return;
     await scanAndOpenPath(res.path);
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    showAlert(e.message, 'error');
   } finally {
     if (pickBtn) pickBtn.disabled = false;
     renderHeader();
@@ -1083,7 +1763,7 @@ async function removeAttachment(aid) {
     await pollState();
     showAlert('참고 자료를 제거했습니다.', 'info', 2500);
   } catch (e) {
-    showAlert(e.message, 'error', 7000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -1107,9 +1787,9 @@ async function removeAttachmentsBatch(aids, label = '') {
     }
     await pollState();
     const n = (res.deleted || []).length;
-    showAlert(label ? `${label} (${n}건)을 삭제했습니다.` : `참고 자료 ${n}건을 삭제했습니다.`, 'info', 3000);
+    showAlert(label ? `${label} (${n}건)을 제거했습니다.` : `참고 자료 ${n}건을 제거했습니다.`, 'info', 3000);
   } catch (e) {
-    showAlert(e.message, 'error', 7000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -1132,6 +1812,9 @@ function startEditProposal(pid) {
 
 async function saveEditedProposal(pid, { applyAfter = false } = {}) {
   if (!state.session?.docId || !state.editingProposal || state.busy) return;
+  if (applyAfter && isDocumentMismatched()) {
+    return showAlert('열린 한글 문서가 불러온 문서와 달라 반영할 수 없습니다.', 'error');
+  }
   const ta = $('proposalEditTextarea');
   const nextVal = ta ? ta.value : state.editingProposal.value;
   const field = state.editingProposal.field;
@@ -1139,6 +1822,7 @@ async function saveEditedProposal(pid, { applyAfter = false } = {}) {
   const unchanged = p && ((field === 'replace' ? (p.replace ?? '') : (p.text ?? '')) === nextVal);
 
   state.busy = true;
+  state.busyProposal = applyAfter ? { pid: Number(pid), action: 'apply' } : null;
   renderProposals();
   try {
     if (!unchanged) {
@@ -1156,40 +1840,50 @@ async function saveEditedProposal(pid, { applyAfter = false } = {}) {
         body: JSON.stringify({}),
       });
       state.editingProposal = null;
-      const shouldSyncHwp = Boolean(state.hwp?.instances?.length);
+      const shouldSyncHwp = Boolean(getActiveHwpInstance() && state.session.syncMethod !== 'manual-upload');
       if (shouldSyncHwp) {
         try {
           await pushCurrentDocToHangul({ skipBackupIfExists: true });
+          state.hwpSyncNeeded = null;
           showAlert(`제안 #${pid}을 수정 후 한글 문서에 바로 반영했습니다.`, 'success', 3500);
         } catch (hwpErr) {
-          showAlert(`제안 #${pid} 수정·반영은 완료되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error', 9000);
+          state.hwpSyncNeeded = { message: `제안 #${pid} 수정·반영은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
+          showAlert(state.hwpSyncNeeded.message, 'error');
         }
       } else {
-        showAlert(`제안 #${pid}을 수정 후 반영했습니다.`, 'success', 3000);
+        showAlert(`제안 #${pid}을 수정 후 반영했습니다. 하단 [.hwpx 저장]으로 내려받을 수 있습니다.`, 'success', 4000);
       }
     } else {
       state.editingProposal = null;
-      showAlert(`제안 #${pid} 내용을 수정했습니다.`, 'success', 2500);
+      showAlert(`제안 #${pid} 내용을 저장했습니다.`, 'success', 2500);
     }
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
+    state.busyProposal = null;
     renderHeader();
     renderProposals();
   }
 }
 
 async function submitReview() {
-  if (!state.session?.docId) return showAlert('먼저 한글 문서를 불러와 주세요.', 'error');
+  if (isRequestRunning()) return;
+  if (!state.session?.docId) return showAlert('먼저 상단에서 [문서 불러오기]를 눌러 주세요.', 'error');
   const instruction = $('instructionInput').value.trim();
-  if (!instruction) return showAlert('AI에게 맡길 검토 지시 내용을 입력해 주세요.', 'error');
+  if (!instruction) {
+    $('instructionInput').focus();
+    return showAlert('AI에게 맡길 검토 지시 내용을 입력해 주세요.', 'error');
+  }
   if (state.scope === 'selection' && !state.selection?.text) {
-    return showAlert('먼저 한글에서 영역을 드래그한 뒤 [선택 영역 가져오기]를 눌러 주세요.', 'error');
+    return showAlert('먼저 한글에서 영역을 드래그한 뒤 [다시 가져오기]를 눌러 주세요.', 'error');
   }
 
   state.busy = true;
+  state.lastSubmittedInstruction = instruction;
+  state.dismissedSummaryRid = null;
+  state.composerExpandedOverride = null;
   $('reviewBtn').disabled = true;
   try {
     const model = $('codexModelInput').value.trim();
@@ -1212,16 +1906,14 @@ async function submitReview() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const scopeMsg = state.scope === 'selection'
-      ? (res.targetMode === 'range' ? '선택 영역 기준으로 ' : '선택 텍스트 기준으로 ')
-      : '';
+    const scopeMsg = state.scope === 'selection' ? '선택 영역 기준으로 ' : '';
     const refMsg = selectedAttachments.length ? `참고 자료 ${selectedAttachments.length}건과 함께 ` : '';
-    showAlert(`Codex에게 ${refMsg}${scopeMsg}검토를 요청했습니다. 잠시 후 수정 제안이 도착합니다.`, 'success');
+    showAlert(`${refMsg}${scopeMsg}AI 검토를 시작했습니다. 완료되면 아래에 수정 제안이 표시됩니다.`, 'success');
     state.filter = 'pending';
     updateTabUI();
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error', 9000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -1234,15 +1926,56 @@ async function pushCurrentDocToHangul({ skipBackupIfExists = true } = {}) {
   return api(`/api/sidebar/docs/${state.session.docId}/push-to-hwp`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode, kind, skipBackupIfExists }),
+    body: JSON.stringify({
+      mode,
+      kind,
+      index: state.selectedInstanceIndex,
+      skipBackupIfExists,
+    }),
   });
+}
+
+async function retryPushToHangul() {
+  if (!state.session?.docId || state.busy) return;
+  if (isDocumentMismatched()) {
+    return showAlert('먼저 한글에서 원래 검토 문서를 활성화한 뒤 다시 시도해 주세요.', 'error');
+  }
+  const btn = $('retryPushBtn');
+  state.busy = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '적용 중...';
+  }
+  try {
+    await pushCurrentDocToHangul({ skipBackupIfExists: true });
+    state.hwpSyncNeeded = null;
+    showAlert('반영된 내용을 한글 문서에 성공적으로 적용했습니다.', 'success', 3500);
+    await pollState();
+  } catch (e) {
+    state.hwpSyncNeeded = { message: `한글 적용 재시도 실패: ${e.message}` };
+    showAlert(e.message, 'error');
+  } finally {
+    state.busy = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '한글에 다시 적용';
+    }
+    renderHeader();
+    renderProposals();
+  }
 }
 
 async function handleProposalAction(pid, action) {
   if (!state.session?.docId || state.busy) return;
-  const shouldSyncHwp = (action === 'apply' || action === 'undo') && Boolean(state.hwp?.instances?.length);
+  const shouldSyncHwp = (action === 'apply' || action === 'undo')
+    && Boolean(getActiveHwpInstance() && state.session.syncMethod !== 'manual-upload');
+
+  if (shouldSyncHwp && isDocumentMismatched()) {
+    return showAlert('열린 한글 문서가 불러온 문서와 달라 반영할 수 없습니다.', 'error');
+  }
 
   state.busy = true;
+  state.busyProposal = { pid: Number(pid), action };
   renderProposals();
   try {
     await api(`/api/sidebar/docs/${state.session.docId}/proposals/${pid}/${action}`, {
@@ -1251,22 +1984,25 @@ async function handleProposalAction(pid, action) {
       body: JSON.stringify({}),
     });
 
-    const label = { apply: '반영', reject: '거절', undo: '되돌리기(대기로 이동)', reopen: '다시 열기' }[action] || action;
+    const label = { apply: '반영', reject: '거절', undo: '되돌리기', reopen: '다시 열기' }[action] || action;
     if (shouldSyncHwp) {
       try {
         await pushCurrentDocToHangul({ skipBackupIfExists: true });
+        state.hwpSyncNeeded = null;
         showAlert(`제안 #${pid} ${label} 후 한글 문서에 바로 적용했습니다.`, 'success', 3000);
       } catch (hwpErr) {
-        showAlert(`제안 #${pid} ${label}은 처리되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error', 9000);
+        state.hwpSyncNeeded = { message: `제안 #${pid} ${label}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
+        showAlert(state.hwpSyncNeeded.message, 'error');
       }
     } else {
       showAlert(`제안 #${pid} ${label} 완료`, 'success', 2500);
     }
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
+    state.busyProposal = null;
     renderHeader();
     renderProposals();
   }
@@ -1277,7 +2013,12 @@ async function resolveAll(action) {
   const pending = state.proposals.filter((p) => p.status === 'pending');
   if (!pending.length) return;
   const rids = [...new Set(pending.map((p) => p.rid).filter((x) => x != null))];
-  const shouldSyncHwp = action === 'apply' && Boolean(state.hwp?.instances?.length);
+  const shouldSyncHwp = action === 'apply'
+    && Boolean(getActiveHwpInstance() && state.session.syncMethod !== 'manual-upload');
+
+  if (shouldSyncHwp && isDocumentMismatched()) {
+    return showAlert('열린 한글 문서가 불러온 문서와 달라 반영할 수 없습니다.', 'error');
+  }
 
   state.busy = true;
   renderProposals();
@@ -1302,16 +2043,18 @@ async function resolveAll(action) {
     if (shouldSyncHwp) {
       try {
         await pushCurrentDocToHangul({ skipBackupIfExists: true });
-        showAlert('대기 제안을 모두 반영하고 한글 문서에 바로 적용했습니다.', 'success', 3500);
+        state.hwpSyncNeeded = null;
+        showAlert(`대기 제안 ${pending.length}건을 모두 반영하고 한글 문서에 적용했습니다.`, 'success', 3500);
       } catch (hwpErr) {
-        showAlert(`제안은 모두 반영되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error', 9000);
+        state.hwpSyncNeeded = { message: `제안은 모두 반영되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
+        showAlert(state.hwpSyncNeeded.message, 'error');
       }
     } else {
-      showAlert(action === 'apply' ? '대기 제안을 모두 반영했습니다.' : '대기 제안을 모두 거절했습니다.', 'success');
+      showAlert(action === 'apply' ? `대기 제안 ${pending.length}건을 모두 반영했습니다.` : `대기 제안 ${pending.length}건을 모두 거절했습니다.`, 'success');
     }
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -1321,7 +2064,10 @@ async function resolveAll(action) {
 
 async function deleteMemo(memoId) {
   if (!state.session?.docId || !memoId || state.busy) return;
-  const shouldSyncHwp = Boolean(state.hwp?.instances?.length);
+  const shouldSyncHwp = Boolean(getActiveHwpInstance() && state.session.syncMethod !== 'manual-upload');
+  if (shouldSyncHwp && isDocumentMismatched()) {
+    return showAlert('열린 한글 문서가 불러온 문서와 달라 메모를 반영할 수 없습니다.', 'error');
+  }
 
   state.busy = true;
   renderProposals();
@@ -1332,16 +2078,18 @@ async function deleteMemo(memoId) {
     if (shouldSyncHwp) {
       try {
         await pushCurrentDocToHangul({ skipBackupIfExists: true });
+        state.hwpSyncNeeded = null;
         showAlert('메모를 삭제하고 한글 문서에 바로 반영했습니다.', 'success', 3000);
       } catch (hwpErr) {
-        showAlert(`메모는 삭제되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error', 9000);
+        state.hwpSyncNeeded = { message: `메모는 삭제되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
+        showAlert(state.hwpSyncNeeded.message, 'error');
       }
     } else {
       showAlert('메모를 삭제했습니다.', 'success', 2500);
     }
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -1353,7 +2101,10 @@ async function deleteAllMemos() {
   if (!state.session?.docId || state.busy) return;
   const list = (state.memos || []).filter((m) => m.id);
   if (!list.length) return;
-  const shouldSyncHwp = Boolean(state.hwp?.instances?.length);
+  const shouldSyncHwp = Boolean(getActiveHwpInstance() && state.session.syncMethod !== 'manual-upload');
+  if (shouldSyncHwp && isDocumentMismatched()) {
+    return showAlert('열린 한글 문서가 불러온 문서와 달라 메모를 삭제 반영할 수 없습니다.', 'error');
+  }
 
   state.busy = true;
   renderProposals();
@@ -1366,16 +2117,18 @@ async function deleteAllMemos() {
     if (shouldSyncHwp) {
       try {
         await pushCurrentDocToHangul({ skipBackupIfExists: true });
+        state.hwpSyncNeeded = null;
         showAlert(`메모 ${list.length}건을 모두 삭제하고 한글 문서에 반영했습니다.`, 'success', 3500);
       } catch (hwpErr) {
-        showAlert(`메모는 삭제되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error', 9000);
+        state.hwpSyncNeeded = { message: `메모는 삭제되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
+        showAlert(state.hwpSyncNeeded.message, 'error');
       }
     } else {
       showAlert(`메모 ${list.length}건을 모두 삭제했습니다.`, 'success', 2500);
     }
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
@@ -1385,19 +2138,130 @@ async function deleteAllMemos() {
 
 function updateTabUI() {
   document.querySelectorAll('#filterTabs .tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.filter === state.filter);
+    const active = btn.dataset.filter === state.filter;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
   });
 }
 
-// Event Listeners
-$('syncBtn').addEventListener('click', syncFromHangul);
-$('refreshHwpBtn').addEventListener('click', pollState);
-$('reviewBtn').addEventListener('click', submitReview);
-$('applyAllBtn').addEventListener('click', () => resolveAll('apply'));
-$('rejectAllBtn').addEventListener('click', () => resolveAll('reject'));
-$('deleteAllMemosBtn').addEventListener('click', deleteAllMemos);
+function updatePresetUI() {
+  document.querySelectorAll('.preset-chip[data-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.preset === state.activePresetId);
+  });
+  const presetAttachHint = $('presetAttachHint');
+  if (presetAttachHint) {
+    presetAttachHint.classList.toggle('hidden', !(state.activePresetId === 'compare' && (state.attachments?.length || 0) === 0));
+  }
+}
 
-// 참고 자료 첨부 / 경로 추가 / 드래그 앤 드롭
+function setDrawerOpen(drawerId, open) {
+  const settings = $('settingsDrawer');
+  const help = $('helpDrawer');
+  const isSettings = drawerId === 'settingsDrawer';
+
+  if (open) {
+    settings.classList.toggle('hidden', !isSettings);
+    help.classList.toggle('hidden', isSettings);
+    if (isSettings) hydrateSettingsFromState({ force: true });
+  } else {
+    $(drawerId)?.classList.add('hidden');
+  }
+
+  const settingsOpen = !settings.classList.contains('hidden');
+  const helpOpen = !help.classList.contains('hidden');
+  $('settingsBtn').setAttribute('aria-expanded', String(settingsOpen));
+  $('codexChip').setAttribute('aria-expanded', String(settingsOpen));
+  $('helpToggleBtn').setAttribute('aria-expanded', String(helpOpen));
+}
+
+// ── Event Listeners ──
+$('syncBtn').addEventListener('click', () => syncFromHangul({ newSession: false }));
+$('resyncMismatchBtn').addEventListener('click', () => syncFromHangul({ newSession: true }));
+$('retryPushBtn').addEventListener('click', retryPushToHangul);
+$('dismissRetryBtn').addEventListener('click', () => {
+  state.hwpSyncNeeded = null;
+  renderHeader();
+});
+$('refreshHwpBtn').addEventListener('click', () => pollState());
+$('reviewBtn').addEventListener('click', submitReview);
+$('retryReviewBtn').addEventListener('click', () => {
+  if (state.lastSubmittedInstruction && !$('instructionInput').value.trim()) {
+    $('instructionInput').value = state.lastSubmittedInstruction;
+  }
+  state.composerExpandedOverride = true;
+  renderComposerCollapse();
+  submitReview();
+});
+
+$('hwpInstanceSelect').addEventListener('change', (e) => {
+  state.selectedInstanceIndex = Number(e.target.value) || 0;
+  renderHeader();
+  renderProposals();
+});
+
+// 컴포저 접기/펼치기
+$('composerToggleBtn').addEventListener('click', () => {
+  state.composerExpandedOverride = true;
+  renderComposerCollapse();
+  $('instructionInput').focus();
+});
+$('collapseComposerBtn').addEventListener('click', () => {
+  state.composerExpandedOverride = false;
+  renderComposerCollapse();
+});
+
+// 수동 .hwpx 다운로드
+$('downloadHwpxBtn').addEventListener('click', () => {
+  if (!state.session?.docId) return;
+  const kind = $('trackedCheck').checked ? 'tracked' : 'working';
+  window.location.href = `/api/sidebar/docs/${encodeURIComponent(state.session.docId)}/download?kind=${kind}`;
+});
+
+// 일괄 작업 인라인 2단계 확인
+$('applyAllBtn').addEventListener('click', () => {
+  const count = (state.proposals || []).filter((p) => p.status === 'pending').length;
+  if (!count) return;
+  const modeLabel = $('applyModeSelect').value === 'reload' ? '파일 다시 열기' : '본문 교체';
+  const hasHwp = Boolean(getActiveHwpInstance() && state.session?.syncMethod !== 'manual-upload');
+  const targetNote = hasHwp ? ` [${modeLabel}] 방식으로 한글에` : '';
+  showInlineConfirm({
+    containerId: 'bulkConfirmBar',
+    message: `대기 중인 제안 ${count}건을${targetNote} 모두 반영할까요?`,
+    confirmLabel: `${count}건 모두 반영`,
+    confirmBtnClass: 'btn-success',
+    onConfirm: () => resolveAll('apply'),
+  });
+});
+
+$('rejectAllBtn').addEventListener('click', () => {
+  const count = (state.proposals || []).filter((p) => p.status === 'pending').length;
+  if (!count) return;
+  showInlineConfirm({
+    containerId: 'bulkConfirmBar',
+    message: `대기 중인 제안 ${count}건을 모두 거절할까요?`,
+    confirmLabel: `${count}건 모두 거절`,
+    confirmBtnClass: 'btn-secondary',
+    onConfirm: () => resolveAll('reject'),
+  });
+});
+
+$('deleteAllMemosBtn').addEventListener('click', () => {
+  const count = (state.memos || []).filter((m) => m.id).length;
+  if (!count) return;
+  showInlineConfirm({
+    containerId: 'bulkConfirmBar',
+    message: `검토 메모 ${count}건을 모두 삭제할까요? 삭제한 메모는 되돌릴 수 없습니다.`,
+    confirmLabel: `메모 ${count}건 삭제`,
+    confirmBtnClass: 'btn-danger-ghost',
+    danger: true,
+    onConfirm: () => deleteAllMemos(),
+  });
+});
+
+// 키보드 접근 가능한 파일 입력 버튼
+$('manualFileBtn').addEventListener('click', () => $('manualFileInput').click());
+$('attachFileBtn').addEventListener('click', () => $('attachFileInput').click());
+
 $('attachFileInput').addEventListener('change', async (e) => {
   const files = e.target.files;
   if (files?.length) await uploadAttachmentFiles(files);
@@ -1405,11 +2269,23 @@ $('attachFileInput').addEventListener('change', async (e) => {
 });
 
 $('pickPathBtn').addEventListener('click', pickAttachmentPathFromExplorer);
-$('clearAllAttachBtn').addEventListener('click', () => removeAttachmentsBatch([], '참고 자료 전체'));
+$('clearAllAttachBtn').addEventListener('click', () => {
+  const count = state.attachments?.length || 0;
+  if (!count) return;
+  showInlineConfirm({
+    containerId: 'attachConfirmBar',
+    message: `첨부된 참고 자료 ${count}건을 모두 제거할까요?`,
+    confirmLabel: `${count}건 전체 삭제`,
+    confirmBtnClass: 'btn-danger-ghost',
+    danger: true,
+    onConfirm: () => removeAttachmentsBatch([], '참고 자료 전체'),
+  });
+});
 
 // 폴더 트리 선택 패널 이벤트
 $('closeFolderPickerBtn').addEventListener('click', () => {
   state.folderScan = null;
+  renderFolderPicker();
   renderAttachments();
 });
 
@@ -1435,6 +2311,14 @@ $('folderUncheckVisibleBtn').addEventListener('click', () => {
   for (const f of collectVisibleTreeFiles(scan.tree, scan.filterExt, [])) {
     scan.checkedPaths.delete(f.fullPath);
   }
+  renderFolderPicker();
+});
+
+$('folderSelectOnlyVisibleBtn').addEventListener('click', () => {
+  const scan = state.folderScan;
+  if (!scan) return;
+  const visibleSet = new Set(collectVisibleTreeFiles(scan.tree, scan.filterExt, []).map((f) => f.fullPath));
+  scan.checkedPaths = new Set([...scan.checkedPaths].filter((p) => visibleSet.has(p)));
   renderFolderPicker();
 });
 
@@ -1511,10 +2395,16 @@ $('attachList').addEventListener('click', async (e) => {
   }
   const dirDel = e.target.closest('.attach-dir-del-btn');
   if (dirDel) {
-    dirDel.disabled = true;
     const aids = String(dirDel.dataset.aids || '').split(',').filter(Boolean);
     const dirName = dirDel.dataset.dirName || '폴더';
-    await removeAttachmentsBatch(aids, `폴더 "${dirName}"`);
+    showInlineConfirm({
+      containerId: 'attachConfirmBar',
+      message: `폴더 "${dirName}"의 참고 자료 ${aids.length}건을 제거할까요?`,
+      confirmLabel: '폴더 제거',
+      confirmBtnClass: 'btn-danger-ghost',
+      danger: true,
+      onConfirm: () => removeAttachmentsBatch(aids, `폴더 "${dirName}"`),
+    });
     return;
   }
   const del = e.target.closest('.attach-del-btn');
@@ -1542,19 +2432,22 @@ if (promptCard) {
     }
   });
 }
+
 $('captureSelectionBtn').addEventListener('click', () => captureSelection());
+$('recaptureSelectionBtn').addEventListener('click', () => captureSelection());
 $('clearSelectionBtn').addEventListener('click', () => {
   state.selection = null;
   state.scope = 'document';
   renderHeader();
 });
+
 $('scopeToggle').addEventListener('click', async (e) => {
   const btn = e.target.closest('.scope-btn');
   if (!btn) return;
   const nextScope = btn.dataset.scope;
   state.scope = nextScope;
   renderHeader();
-  if (nextScope === 'selection' && !state.selection?.text && state.hwp?.instances?.[0]?.hasSelection) {
+  if (nextScope === 'selection' && !state.selection?.text && getActiveHwpInstance()?.hasSelection) {
     await captureSelection({ silentEmpty: true });
   }
 });
@@ -1570,6 +2463,8 @@ $('manualFileInput').addEventListener('change', async (e) => {
       body: buf,
     });
     state.session = res.session;
+    state.hwpSyncNeeded = null;
+    state.editingProposal = null;
     showAlert(`"${file.name}" 파일을 열었습니다.`, 'success');
     await pollState();
   } catch (err) {
@@ -1579,16 +2474,69 @@ $('manualFileInput').addEventListener('change', async (e) => {
   }
 });
 
+// 프리셋 덮어쓰기 보호 + 활성 표시 + 자료 대조 무첨부 안내
+const ALL_PRESET_PROMPTS = new Set(
+  [...document.querySelectorAll('.preset-chip[data-prompt]')].map((b) => b.dataset.prompt.trim())
+);
+
 document.querySelectorAll('.preset-chip[data-prompt]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    $('instructionInput').value = btn.dataset.prompt;
-    $('instructionInput').focus();
+    const input = $('instructionInput');
+    const current = input.value.trim();
+    const nextPrompt = btn.dataset.prompt;
+    const presetId = btn.dataset.preset || '';
+
+    const applyPreset = (mode) => {
+      input.value = mode === 'append' && current ? `${current}\n${nextPrompt}` : nextPrompt;
+      state.activePresetId = presetId;
+      state.lastPresetPrompt = nextPrompt;
+      updatePresetUI();
+      input.focus();
+    };
+
+    if (current && !ALL_PRESET_PROMPTS.has(current) && current !== state.lastPresetPrompt) {
+      showInlineConfirm({
+        containerId: 'presetConflictBar',
+        message: '작성 중인 지시문이 있습니다. 선택한 유형으로 바꿀까요?',
+        confirmLabel: '덮어쓰기',
+        confirmBtnClass: 'btn-primary',
+        extraAction: { label: '뒤에 이어붙이기', onClick: () => applyPreset('append') },
+        onConfirm: () => applyPreset('replace'),
+      });
+      return;
+    }
+    applyPreset('replace');
   });
+});
+
+$('instructionInput').addEventListener('input', (e) => {
+  const v = e.target.value.trim();
+  if (state.activePresetId && !ALL_PRESET_PROMPTS.has(v)) {
+    state.activePresetId = '';
+    updatePresetUI();
+  }
+});
+
+$('instructionInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+    e.preventDefault();
+    if (!$('reviewBtn').disabled) submitReview();
+  }
+});
+
+$('closeSummaryBtn').addEventListener('click', () => {
+  const latest = getLatestRequest();
+  if (latest) state.dismissedSummaryRid = latest.rid;
+  $('summaryCard').classList.add('hidden');
 });
 
 $('filterTabs').addEventListener('click', (e) => {
   const tab = e.target.closest('.tab');
   if (!tab) return;
+  if (state.editingProposal) {
+    state.editingProposal = null;
+  }
+  hideAllInlineConfirms();
   state.filter = tab.dataset.filter;
   updateTabUI();
   renderProposals();
@@ -1600,7 +2548,32 @@ $('proposalList').addEventListener('input', (e) => {
   }
 });
 
+$('proposalList').addEventListener('keydown', (e) => {
+  if (e.target.id === 'proposalEditTextarea' && state.editingProposal) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+      e.preventDefault();
+      saveEditedProposal(state.editingProposal.pid, { applyAfter: false });
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      state.editingProposal = null;
+      renderProposals();
+    }
+  }
+});
+
 $('proposalList').addEventListener('click', async (e) => {
+  if (e.target.closest('#startNewReviewBtn')) {
+    state.composerExpandedOverride = true;
+    renderComposerCollapse();
+    $('instructionInput').focus();
+    return;
+  }
+  if (e.target.closest('#viewAppliedTabBtn')) {
+    state.filter = 'applied';
+    updateTabUI();
+    renderProposals();
+    return;
+  }
   const editStart = e.target.closest('.prop-edit-start');
   if (editStart) {
     startEditProposal(editStart.dataset.pid);
@@ -1640,13 +2613,13 @@ $('proposalList').addEventListener('click', async (e) => {
       let res = await api('/api/sidebar/hwp/locate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: locBtn.dataset.text }),
+        body: JSON.stringify({ text: locBtn.dataset.text, index: state.selectedInstanceIndex }),
       });
       if (res.found === false && locBtn.dataset.altText) {
         res = await api('/api/sidebar/hwp/locate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: locBtn.dataset.altText }),
+          body: JSON.stringify({ text: locBtn.dataset.altText, index: state.selectedInstanceIndex }),
         });
       }
       if (res.found === false) {
@@ -1659,7 +2632,7 @@ $('proposalList').addEventListener('click', async (e) => {
 });
 
 async function submitQuestionAnswer({ choice = null, text = null } = {}) {
-  const latest = state.requests[state.requests.length - 1];
+  const latest = getLatestRequest();
   const q = getPendingQuestion(latest);
   if (!latest || !state.session?.docId || !q) return;
 
@@ -1687,7 +2660,11 @@ async function submitQuestionAnswer({ choice = null, text = null } = {}) {
     showAlert('답변을 보냈습니다. AI가 검토를 이어갑니다.', 'success');
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error', 8000);
+    // 실패 시 비활성화된 선택지 버튼 복구
+    $('questionChoices')?.querySelectorAll('.choice-btn').forEach((b) => {
+      b.disabled = false;
+    });
+    showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     $('answerBtn').disabled = false;
@@ -1717,22 +2694,31 @@ $('answerInput').addEventListener('keydown', async (e) => {
 });
 
 $('cancelReqBtn').addEventListener('click', async () => {
-  const latest = state.requests[state.requests.length - 1];
+  const latest = getLatestRequest();
   if (!latest || !state.session?.docId) return;
   try {
     await api(`/api/sidebar/docs/${state.session.docId}/requests/${latest.rid}/cancel`, { method: 'POST' });
-    showAlert('요청을 취소했습니다.', 'info');
+    showAlert('검토 요청을 취소했습니다.', 'info');
     await pollState();
   } catch (e) {
     showAlert(e.message, 'error');
   }
 });
 
-// Settings & Dock
-const toggleSettings = () => $('settingsDrawer').classList.toggle('hidden');
+// Settings, Help & Dock
+const toggleSettings = () => {
+  const isHidden = $('settingsDrawer').classList.contains('hidden');
+  setDrawerOpen('settingsDrawer', isHidden);
+};
 $('settingsBtn').addEventListener('click', toggleSettings);
 $('codexChip').addEventListener('click', toggleSettings);
-$('closeSettingsBtn').addEventListener('click', () => $('settingsDrawer').classList.add('hidden'));
+$('closeSettingsBtn').addEventListener('click', () => setDrawerOpen('settingsDrawer', false));
+
+$('helpToggleBtn').addEventListener('click', () => {
+  const isHidden = $('helpDrawer').classList.contains('hidden');
+  setDrawerOpen('helpDrawer', isHidden);
+});
+$('closeHelpBtn').addEventListener('click', () => setDrawerOpen('helpDrawer', false));
 
 $('dockToggleBtn').addEventListener('click', async () => {
   try {
@@ -1749,6 +2735,9 @@ $('dockToggleBtn').addEventListener('click', async () => {
 });
 
 $('saveDockBtn').addEventListener('click', async () => {
+  const btn = $('saveDockBtn');
+  btn.disabled = true;
+  btn.textContent = '적용 중...';
   try {
     const res = await api('/api/sidebar/dock', {
       method: 'POST',
@@ -1762,11 +2751,16 @@ $('saveDockBtn').addEventListener('click', async () => {
     showAlert('도킹 설정을 적용했습니다.', 'success', 2500);
   } catch (e) {
     showAlert(e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '적용';
   }
 });
 
 $('codexCheckBtn').addEventListener('click', async () => {
-  $('codexCheckBtn').disabled = true;
+  const btn = $('codexCheckBtn');
+  btn.disabled = true;
+  btn.textContent = '점검 중...';
   try {
     const model = $('codexModelInput').value.trim();
     const effort = $('codexEffortSelect').value;
@@ -1777,15 +2771,19 @@ $('codexCheckBtn').addEventListener('click', async () => {
     });
     state.codex = res.codex;
     renderHeader();
-    showAlert('Codex 연결 점검 성공!', 'success');
+    showAlert('AI 엔진 연결이 정상입니다.', 'success');
   } catch (e) {
-    showAlert(`Codex 점검 실패: ${e.message}`, 'error', 9000);
+    showAlert(`AI 엔진 점검 실패: ${e.message}`, 'error');
   } finally {
-    $('codexCheckBtn').disabled = false;
+    btn.disabled = false;
+    btn.textContent = '연결 점검';
   }
 });
 
 $('codexRestartBtn').addEventListener('click', async () => {
+  const btn = $('codexRestartBtn');
+  btn.disabled = true;
+  btn.textContent = '재시작 중...';
   try {
     const model = $('codexModelInput').value.trim();
     const effort = $('codexEffortSelect').value;
@@ -1796,26 +2794,53 @@ $('codexRestartBtn').addEventListener('click', async () => {
     });
     state.codex = res.codex;
     renderHeader();
-    showAlert('Codex 실행기를 재시작했습니다.', 'success');
+    showAlert('AI 엔진을 재시작했습니다.', 'success');
   } catch (e) {
     showAlert(e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '실행기 재시작';
   }
 });
 
-$('codexStopBtn').addEventListener('click', async () => {
+async function executeCodexStop() {
+  const btn = $('codexStopBtn');
+  btn.disabled = true;
+  btn.textContent = '중지 중...';
   try {
     const res = await api('/api/sidebar/codex/stop', { method: 'POST' });
     state.codex = res.codex;
     renderHeader();
-    showAlert('Codex 실행기를 중지했습니다.', 'info');
+    showAlert('AI 엔진을 중지했습니다.', 'info');
   } catch (e) {
     showAlert(e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '중지';
   }
+}
+
+$('codexStopBtn').addEventListener('click', () => {
+  if (isRequestRunning()) {
+    showInlineConfirm({
+      containerId: 'codexStopConfirm',
+      message: '진행 중인 AI 검토가 중단됩니다. 실행기를 중지할까요?',
+      confirmLabel: '실행기 중지',
+      confirmBtnClass: 'btn-danger-ghost',
+      danger: true,
+      onConfirm: executeCodexStop,
+    });
+    return;
+  }
+  executeCodexStop();
 });
 
 $('registerDllBtn').addEventListener('click', async () => {
   const dllPath = $('secDllInput').value.trim();
   if (!dllPath) return showAlert('보안 모듈 DLL 경로를 입력해 주세요.', 'error');
+  const btn = $('registerDllBtn');
+  btn.disabled = true;
+  btn.textContent = '등록 중...';
   try {
     await api('/api/sidebar/hwp/register-module', {
       method: 'POST',
@@ -1826,14 +2851,48 @@ $('registerDllBtn').addEventListener('click', async () => {
     await pollState();
   } catch (e) {
     showAlert(e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '등록';
   }
 });
 
-$('alertBox').addEventListener('click', () => {
-  clearTimeout(alertTimer);
-  $('alertBox').classList.add('hidden');
+$('alertCloseBtn').addEventListener('click', hideAlert);
+
+// 전역 Esc 단축키 (편집 취소 · 인라인 확인 · 폴더 선택기 · 드로어 닫기)
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (pendingConfirm) {
+    hideAllInlineConfirms();
+    return;
+  }
+  if (state.editingProposal) {
+    state.editingProposal = null;
+    renderProposals();
+    return;
+  }
+  if (state.folderScan) {
+    state.folderScan = null;
+    renderFolderPicker();
+    renderAttachments();
+    return;
+  }
+  if (!$('settingsDrawer').classList.contains('hidden')) {
+    setDrawerOpen('settingsDrawer', false);
+    return;
+  }
+  if (!$('helpDrawer').classList.contains('hidden')) {
+    setDrawerOpen('helpDrawer', false);
+  }
 });
 
-// 초기 로드 + 2초 주기 폴링
+// 초기 로드 + 직렬화된 가시성 기반 2초 폴링
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  } else {
+    pollState({ background: true });
+  }
+});
 pollState();
-setInterval(pollState, 2000);

@@ -59,7 +59,7 @@ function ensureConfig() {
 }
 
 function readDockState() {
-  const defaults = { enabled: true, side: 'right', width: 440 };
+  const defaults = { enabled: true, side: 'right', width: 440, targetHwnd: 0, targetDocName: '' };
   if (!fs.existsSync(DOCK_STATE_PATH)) {
     fs.writeFileSync(DOCK_STATE_PATH, JSON.stringify(defaults, null, 2), 'utf-8');
     return defaults;
@@ -504,7 +504,8 @@ function formatNestedAttachmentName(relPath, fallbackName) {
 export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT } = {}) {
   const cfg = ensureConfig();
   const token = cfg.users[0].token;
-  readDockState();
+  // 시작 시점에는 아직 연결된 한글 문서가 없으므로 별도 창 모드로 초기화
+  writeDockState({ targetHwnd: 0, targetDocName: '' });
 
   const core = await startCoreServer(cfg);
   const coreBase = `http://127.0.0.1:${core.port}`;
@@ -525,7 +526,10 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     syncMethod: '',
     syncedAt: null,
     instanceIndex: 0,
+    hwnd: 0,
     lastBackupPath: '',
+    lastBackupDocId: '',
+    lastBackupSourcePath: '',
     lastAppliedAt: null,
   };
 
@@ -554,6 +558,28 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
   }
 
   const app = express();
+
+  // 로컬 전용 Host / Origin / Sec-Fetch-Site CSRF 보호
+  const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+  app.use('/api/sidebar', (req, res, next) => {
+    const host = String(req.headers.host || '').toLowerCase();
+    if (host && !allowedHosts.has(host)) {
+      return res.status(403).json({ ok: false, error: '허용되지 않은 로컬 호스트 요청입니다.' });
+    }
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      const origin = String(req.headers.origin || '').toLowerCase();
+      if (origin && !allowedOrigins.has(origin)) {
+        return res.status(403).json({ ok: false, error: '외부 출처에서의 요청이 차단되었습니다.' });
+      }
+      const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+      if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+        return res.status(403).json({ ok: false, error: '교차 출처 요청(CSRF)이 차단되었습니다.' });
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '16mb' }));
   app.use(express.static(path.join(ROOT, 'ui')));
 
@@ -624,7 +650,13 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     session.syncMethod = snap.method;
     session.syncedAt = new Date().toISOString();
     session.instanceIndex = Number(index) || 0;
+    session.hwnd = Number(snap.instance?.hwnd || 0);
     session.lastBackupPath = '';
+    session.lastBackupDocId = '';
+    session.lastBackupSourcePath = '';
+
+    // 연결된 한글 문서 창(hwnd)에만 도킹되도록 고정
+    writeDockState({ targetHwnd: session.hwnd, targetDocName: session.sourceName });
 
     res.json({ ok: true, session, snapshot: snap, doc });
   }));
@@ -644,6 +676,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     session.sourceExt = '.hwpx';
     session.syncMethod = 'manual-upload';
     session.syncedAt = new Date().toISOString();
+    session.hwnd = 0;
+    writeDockState({ targetHwnd: 0, targetDocName: '' });
     res.json({ ok: true, session, doc });
   }));
 
@@ -669,7 +703,10 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
       : [];
 
     const structureRule = preserveStructure
-      ? '\n\n[작성 제약: 본문 문장 구성 엄격 유지]\n- 기존 문단의 구조, 문장 순서, 어순, 문장 틀, 항목/글머리표 구성을 그대로 유지하세요.\n- 문장 전체를 새로 재작성하거나 문단을 추가·삭제·병합·분리하지 마세요.\n- 오탈자, 띄어쓰기, 잘못된 수치·날짜·고유명사, 부적절한 단어·조사 등 반드시 고쳐야 할 최소한의 텍스트·단어 단위만 replace 제안으로 교정하세요.'
+      ? '\n\n[작성 원칙: 본문 문장 구성 유지 + 참고 자료 기반 적극 검증·계산]\n'
+        + '- 기존 문서의 문단 구성, 항목 체계, 글머리표, 문장 틀(표기 양식·어순)을 그대로 유지하고, 불필요한 문단 추가·삭제·병합·분리나 전면 재작성은 하지 마세요.\n'
+        + '- 단, 단순 글자 치환에 머물지 말고 첨부된 참고 자료에서 직접 확인하거나 계산·도출할 수 있는 값(기간 증감 일수, 금액 증감액·차액·합계, 원↔천원 단위 환산, 지분율·비율 계산, 계약번호·발주처·과업명·변경 차수 등)은 직접 정확히 계산·검증해 기존 문장 틀에 맞춰 replace 제안으로 바로 반영하세요.\n'
+        + '- 자료에서 계산·추론·확인이 가능한 내용을 불필요하게 "확인 필요"로 넘기거나 질문(ask)으로 멈추지 마세요. 참고 자료 어디에도 근거가 없고 계산으로도 도출할 수 없는 값에 한해서만 메모 또는 질문으로 확인을 요청하세요.'
       : '';
 
     const buildBody = (useTarget) => {
@@ -1142,13 +1179,14 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     res.json({ ok: true, result: out });
   }));
 
-  // 승인 반영된 HWPX를 한글 문서에 적용 (자동 백업 포함)
+  // 승인 반영된 HWPX를 한글 문서에 적용 (자동 백업 + 문서 동일성 검증 포함)
   app.post('/api/sidebar/docs/:id/push-to-hwp', wrap(async (req, res) => {
     const {
       mode = 'replace',
       kind = 'working',
       index = session.instanceIndex,
       skipBackupIfExists = false,
+      force = false,
     } = req.body || {};
     const safeKind = kind === 'tracked' ? 'tracked' : 'working';
     const resp = await coreFetch(`/api/docs/${req.params.id}/file?kind=${safeKind}`, { rawResponse: true });
@@ -1157,17 +1195,28 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     const outPath = path.join(OUT_DIR, `applied_${req.params.id}_${Date.now()}.hwpx`);
     fs.writeFileSync(outPath, buf);
 
-    const hasExistingBackup = Boolean(skipBackupIfExists && session.lastBackupPath && fs.existsSync(session.lastBackupPath));
+    const hasExistingBackup = Boolean(
+      skipBackupIfExists
+      && session.lastBackupDocId === req.params.id
+      && session.lastBackupSourcePath === session.sourcePath
+      && session.lastBackupPath
+      && fs.existsSync(session.lastBackupPath)
+    );
     const applied = await applyHwpxToHwp({
       inPath: outPath,
       index: Number(index) || 0,
       mode: mode === 'reload' ? 'reload' : 'replace',
       backupDir: BACKUP_DIR,
       skipBackup: hasExistingBackup,
+      expectedPath: session.sourcePath || '',
+      expectedName: session.sourceName || '',
+      force: Boolean(force),
     });
 
     if (applied.backupPath) {
       session.lastBackupPath = applied.backupPath;
+      session.lastBackupDocId = req.params.id;
+      session.lastBackupSourcePath = session.sourcePath || '';
     }
     session.lastAppliedAt = new Date().toISOString();
 

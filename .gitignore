@@ -10,7 +10,11 @@ vendor/hwpxcowork/logs/
 bin/*.exe
 
 # Local tooling / OS files
-.impeccable/
+.impeccable/config.local.json
+.impeccable/hook.cache.json
+.impeccable/live/sessions/
+.impeccable/live/roots.json
+.impeccable/live/inject-journal.json
 .DS_Store
 Thumbs.db
 *.log

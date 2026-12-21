@@ -52,6 +52,27 @@ namespace HwpAiSidebar
             public dynamic Hwp;
         }
 
+        private static void ReleaseCom(object obj)
+        {
+            if (obj != null && Marshal.IsComObject(obj))
+            {
+                try { Marshal.ReleaseComObject(obj); } catch { }
+            }
+        }
+
+        private static void ReleaseRotList(List<RotHwp> list)
+        {
+            if (list == null) return;
+            foreach (var item in list)
+            {
+                if (item != null)
+                {
+                    ReleaseCom(item.Hwp);
+                    item.Hwp = null;
+                }
+            }
+        }
+
         private static JavaScriptSerializer NewJson()
         {
             return new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
@@ -343,12 +364,23 @@ namespace HwpAiSidebar
 
         private static long SafeHwnd(dynamic hwp)
         {
+            object wins = null;
+            object win = null;
             try
             {
-                var win = hwp.XHwpWindows.Active_XHwpWindow;
-                if (win != null) return Convert.ToInt64(win.WindowHandle);
+                wins = hwp.XHwpWindows;
+                if (wins != null)
+                {
+                    win = ((dynamic)wins).Active_XHwpWindow;
+                    if (win != null) return Convert.ToInt64(((dynamic)win).WindowHandle);
+                }
             }
             catch { }
+            finally
+            {
+                ReleaseCom(win);
+                ReleaseCom(wins);
+            }
             try
             {
                 var procs = Process.GetProcessesByName("Hwp");
@@ -367,22 +399,29 @@ namespace HwpAiSidebar
             sList = sPara = sPos = eList = ePara = ePos = 0;
             selMode = SafeInt(() => hwp.SelectionMode);
             bool hasSel = false;
+            object sSet = null;
+            object eSet = null;
             try
             {
-                dynamic sSet = hwp.CreateSet("ListParaPos");
-                dynamic eSet = hwp.CreateSet("ListParaPos");
+                sSet = hwp.CreateSet("ListParaPos");
+                eSet = hwp.CreateSet("ListParaPos");
                 hasSel = Convert.ToBoolean(hwp.GetSelectedPosBySet(sSet, eSet));
                 if (hasSel)
                 {
-                    sList = SafeInt(() => sSet.Item("List"));
-                    sPara = SafeInt(() => sSet.Item("Para"));
-                    sPos = SafeInt(() => sSet.Item("Pos"));
-                    eList = SafeInt(() => eSet.Item("List"));
-                    ePara = SafeInt(() => eSet.Item("Para"));
-                    ePos = SafeInt(() => eSet.Item("Pos"));
+                    sList = SafeInt(() => ((dynamic)sSet).Item("List"));
+                    sPara = SafeInt(() => ((dynamic)sSet).Item("Para"));
+                    sPos = SafeInt(() => ((dynamic)sSet).Item("Pos"));
+                    eList = SafeInt(() => ((dynamic)eSet).Item("List"));
+                    ePara = SafeInt(() => ((dynamic)eSet).Item("Para"));
+                    ePos = SafeInt(() => ((dynamic)eSet).Item("Pos"));
                 }
             }
             catch { }
+            finally
+            {
+                ReleaseCom(sSet);
+                ReleaseCom(eSet);
+            }
 
             if (!hasSel && selMode > 0) hasSel = true;
             if (hasSel && selMode == 0 && sList == eList && sPara == ePara && sPos == ePos)
@@ -399,18 +438,29 @@ namespace HwpAiSidebar
             string docFormat = "";
             bool isModified = false;
 
+            object docs = null;
+            object doc = null;
             try
             {
-                dynamic doc = hwp.XHwpDocuments.Active_XHwpDocument;
-                if (doc != null)
+                docs = hwp.XHwpDocuments;
+                if (docs != null)
                 {
-                    docPath = SafeStr(() => doc.FullName);
-                    if (string.IsNullOrEmpty(docPath)) docPath = SafeStr(() => doc.Path);
-                    docFormat = SafeStr(() => doc.Format);
-                    isModified = SafeBool(() => doc.Modified);
+                    doc = ((dynamic)docs).Active_XHwpDocument;
+                    if (doc != null)
+                    {
+                        docPath = SafeStr(() => ((dynamic)doc).FullName);
+                        if (string.IsNullOrEmpty(docPath)) docPath = SafeStr(() => ((dynamic)doc).Path);
+                        docFormat = SafeStr(() => ((dynamic)doc).Format);
+                        isModified = SafeBool(() => ((dynamic)doc).Modified);
+                    }
                 }
             }
             catch { }
+            finally
+            {
+                ReleaseCom(doc);
+                ReleaseCom(docs);
+            }
 
             if (string.IsNullOrEmpty(docPath)) docPath = SafeStr(() => hwp.Path);
             if (!isModified) isModified = SafeBool(() => hwp.IsModified);
@@ -450,9 +500,16 @@ namespace HwpAiSidebar
             string modName = FindSecurityModule(out modPath);
             var running = EnumerateRunningHangul();
             var list = new List<Dictionary<string, object>>();
-            foreach (var item in running)
+            try
             {
-                list.Add(DescribeInstance(item));
+                foreach (var item in running)
+                {
+                    list.Add(DescribeInstance(item));
+                }
+            }
+            finally
+            {
+                ReleaseRotList(running);
             }
 
             var procs = Process.GetProcessesByName("Hwp");
@@ -481,16 +538,16 @@ namespace HwpAiSidebar
             };
         }
 
-        private static RotHwp SelectInstance(Dictionary<string, string> opts)
+        private static RotHwp SelectInstance(Dictionary<string, string> opts, out List<RotHwp> allItems)
         {
-            var list = EnumerateRunningHangul();
-            if (list.Count == 0)
+            allItems = EnumerateRunningHangul();
+            if (allItems.Count == 0)
                 throw new InvalidOperationException("\uC2E4\uD589 \uC911\uC778 \uD55C\uCEF4\uC624\uD53C\uC2A4 \uD55C\uAE00 \uCC3D\uC744 \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uD55C\uAE00\uC744 \uBA3C\uC800 \uC5F4\uACE0 \uAD8C\uD55C(\uC77C\uBC18/\uAD00\uB9AC\uC790)\uC774 \uAC19\uC740\uC9C0 \uD655\uC778\uD574 \uC8FC\uC138\uC694.");
 
             int idx = 0;
             if (opts.ContainsKey("index")) int.TryParse(opts["index"], out idx);
-            if (idx < 0 || idx >= list.Count) idx = 0;
-            return list[idx];
+            if (idx < 0 || idx >= allItems.Count) idx = 0;
+            return allItems[idx];
         }
 
         private static void ConvertHwpToHwpxHidden(string srcHwpPath, string outHwpxPath)
@@ -513,6 +570,7 @@ namespace HwpAiSidebar
             {
                 try { bg.Clear(1); } catch { }
                 try { bg.Quit(); } catch { }
+                ReleaseCom(bg);
             }
         }
 
@@ -568,65 +626,73 @@ namespace HwpAiSidebar
 
             bool saveFirst = opts.ContainsKey("save-first") && string.Equals(opts["save-first"], "true", StringComparison.OrdinalIgnoreCase);
 
-            var item = SelectInstance(opts);
-            dynamic hwp = item.Hwp;
-            bool secOk = TryRegisterSecurityModule(hwp);
-
-            var info = DescribeInstance(item);
-            string docPath = Convert.ToString(info["docPath"]);
-            string docName = Convert.ToString(info["docName"]);
-            bool isModified = Convert.ToBoolean(info["isModified"]);
-            string ext = !string.IsNullOrEmpty(docPath) ? Path.GetExtension(docPath).ToLowerInvariant() : "";
-
-            string method = "";
-
-            if (saveFirst && !string.IsNullOrEmpty(docPath) && isModified)
+            List<RotHwp> allItems = null;
+            try
             {
-                try
+                var item = SelectInstance(opts, out allItems);
+                dynamic hwp = item.Hwp;
+                bool secOk = TryRegisterSecurityModule(hwp);
+
+                var info = DescribeInstance(item);
+                string docPath = Convert.ToString(info["docPath"]);
+                string docName = Convert.ToString(info["docName"]);
+                bool isModified = Convert.ToBoolean(info["isModified"]);
+                string ext = !string.IsNullOrEmpty(docPath) ? Path.GetExtension(docPath).ToLowerInvariant() : "";
+
+                string method = "";
+
+                if (saveFirst && !string.IsNullOrEmpty(docPath) && isModified)
                 {
-                    hwp.Save();
-                    isModified = false;
+                    try
+                    {
+                        hwp.Save();
+                        isModified = false;
+                    }
+                    catch { }
                 }
-                catch { }
-            }
 
-            if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath) && !isModified && ext == ".hwpx")
-            {
-                File.Copy(docPath, outPath, true);
-                method = "direct-copy-hwpx";
-            }
-            else if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath) && !isModified && ext == ".hwp")
-            {
-                string tmpHwp = Path.Combine(Path.GetDirectoryName(outPath), "_src_" + Guid.NewGuid().ToString("N") + ".hwp");
-                File.Copy(docPath, tmpHwp, true);
-                try
+                if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath) && !isModified && ext == ".hwpx")
                 {
-                    ConvertHwpToHwpxHidden(tmpHwp, outPath);
+                    File.Copy(docPath, outPath, true);
+                    method = "direct-copy-hwpx";
                 }
-                finally
+                else if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath) && !isModified && ext == ".hwp")
                 {
-                    try { File.Delete(tmpHwp); } catch { }
+                    string tmpHwp = Path.Combine(Path.GetDirectoryName(outPath), "_src_" + Guid.NewGuid().ToString("N") + ".hwp");
+                    File.Copy(docPath, tmpHwp, true);
+                    try
+                    {
+                        ConvertHwpToHwpxHidden(tmpHwp, outPath);
+                    }
+                    finally
+                    {
+                        try { File.Delete(tmpHwp); } catch { }
+                    }
+                    method = "hidden-hwp-to-hwpx";
                 }
-                method = "hidden-hwp-to-hwpx";
-            }
-            else
-            {
-                SaveBlockAsHwpx(hwp, outPath);
-                method = "block-export-hwpx";
-            }
+                else
+                {
+                    SaveBlockAsHwpx(hwp, outPath);
+                    method = "block-export-hwpx";
+                }
 
-            return new Dictionary<string, object>
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "outPath", outPath },
+                    { "sourcePath", docPath },
+                    { "sourceName", docName },
+                    { "sourceExt", ext },
+                    { "wasModified", isModified },
+                    { "method", method },
+                    { "securityModuleRegistered", secOk },
+                    { "instance", info }
+                };
+            }
+            finally
             {
-                { "ok", true },
-                { "outPath", outPath },
-                { "sourcePath", docPath },
-                { "sourceName", docName },
-                { "sourceExt", ext },
-                { "wasModified", isModified },
-                { "method", method },
-                { "securityModuleRegistered", secOk },
-                { "instance", info }
-            };
+                ReleaseRotList(allItems);
+            }
         }
 
         private static Dictionary<string, object> CmdApply(Dictionary<string, string> opts)
@@ -644,79 +710,135 @@ namespace HwpAiSidebar
                 : Path.Combine(Path.GetDirectoryName(inPath), "backups");
             Directory.CreateDirectory(backupDir);
 
-            var item = SelectInstance(opts);
-            dynamic hwp = item.Hwp;
-            TryRegisterSecurityModule(hwp);
-
-            var info = DescribeInstance(item);
-            string docPath = Convert.ToString(info["docPath"]);
-            string docName = Convert.ToString(info["docName"]);
-            string stem = Path.GetFileNameWithoutExtension(string.IsNullOrEmpty(docName) ? "document" : docName);
-            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-
-            string backupPath = "";
-            bool skipBackup = opts.ContainsKey("skip-backup") && string.Equals(opts["skip-backup"], "true", StringComparison.OrdinalIgnoreCase);
-            if (!skipBackup)
+            List<RotHwp> allItems = null;
+            try
             {
-                if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath))
+                var item = SelectInstance(opts, out allItems);
+                dynamic hwp = item.Hwp;
+                TryRegisterSecurityModule(hwp);
+
+                var info = DescribeInstance(item);
+                string docPath = Convert.ToString(info["docPath"]);
+                string docName = Convert.ToString(info["docName"]);
+
+                bool forceApply = opts.ContainsKey("force") && string.Equals(opts["force"], "true", StringComparison.OrdinalIgnoreCase);
+                string expectedPath = opts.ContainsKey("expected-path") ? (opts["expected-path"] ?? "").Trim() : "";
+                string expectedName = opts.ContainsKey("expected-name") ? (opts["expected-name"] ?? "").Trim() : "";
+                if (!forceApply)
                 {
-                    string ext = Path.GetExtension(docPath);
-                    backupPath = Path.Combine(backupDir, stem + "_backup_" + stamp + ext);
-                    File.Copy(docPath, backupPath, true);
+                    if (!string.IsNullOrEmpty(expectedPath))
+                    {
+                        string normCur = string.IsNullOrEmpty(docPath) ? "" : Path.GetFullPath(docPath);
+                        string normExp = Path.GetFullPath(expectedPath);
+                        if (!string.Equals(normCur, normExp, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException(
+                                "\uD604\uC7AC \uC5F4\uB9B0 \uD55C\uAE00 \uBB38\uC11C(" + (string.IsNullOrEmpty(docName) ? "\uC81C\uBAA9 \uC5C6\uC74C" : docName) +
+                                ")\uAC00 \uBD88\uB7EC\uC628 \uAC80\uD1A0 \uBB38\uC11C(" + (string.IsNullOrEmpty(expectedName) ? Path.GetFileName(expectedPath) : expectedName) +
+                                ")\uC640 \uB2E4\uB985\uB2C8\uB2E4. \uC6D0\uB798 \uBB38\uC11C\uB97C \uD65C\uC131\uD654\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694."
+                            );
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(expectedName) && !string.Equals(docName, expectedName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            "\uD604\uC7AC \uC5F4\uB9B0 \uD55C\uAE00 \uBB38\uC11C(" + (string.IsNullOrEmpty(docName) ? "\uC81C\uBAA9 \uC5C6\uC74C" : docName) +
+                            ")\uAC00 \uBD88\uB7EC\uC628 \uAC80\uD1A0 \uBB38\uC11C(" + expectedName +
+                            ")\uC640 \uB2E4\uB985\uB2C8\uB2E4. \uC6D0\uB798 \uBB38\uC11C\uB97C \uD65C\uC131\uD654\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694."
+                        );
+                    }
+                }
+
+                string stem = Path.GetFileNameWithoutExtension(string.IsNullOrEmpty(docName) ? "document" : docName);
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+
+                string backupPath = "";
+                bool skipBackup = opts.ContainsKey("skip-backup") && string.Equals(opts["skip-backup"], "true", StringComparison.OrdinalIgnoreCase);
+                if (!skipBackup)
+                {
+                    if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath))
+                    {
+                        string ext = Path.GetExtension(docPath);
+                        backupPath = Path.Combine(backupDir, stem + "_backup_" + stamp + ext);
+                        File.Copy(docPath, backupPath, true);
+                    }
+                    else
+                    {
+                        backupPath = Path.Combine(backupDir, stem + "_backup_" + stamp + ".hwpx");
+                        try { SaveBlockAsHwpx(hwp, backupPath); } catch { backupPath = ""; }
+                    }
+                }
+
+                string appliedPath = docPath;
+
+                if (mode == "reload")
+                {
+                    string ext = !string.IsNullOrEmpty(docPath) ? Path.GetExtension(docPath).ToLowerInvariant() : "";
+                    if (!string.IsNullOrEmpty(docPath) && ext == ".hwpx")
+                    {
+                        hwp.Clear(1);
+                        File.Copy(inPath, docPath, true);
+                        bool reopened = Convert.ToBoolean(hwp.Open(docPath, "HWPX", "forceopen:true;versionwarning:false"));
+                        if (!reopened)
+                            throw new InvalidOperationException("\uC218\uC815\uBCF8 \uD30C\uC77C\uC744 \uD55C\uAE00\uC5D0\uC11C \uB2E4\uC2DC \uC5F4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uBC31\uC5C5 \uD30C\uC77C: " + backupPath);
+                        appliedPath = docPath;
+                    }
+                    else
+                    {
+                        string targetDir = !string.IsNullOrEmpty(docPath) ? Path.GetDirectoryName(docPath) : Path.GetDirectoryName(inPath);
+                        string targetPath = Path.Combine(targetDir, stem + "_AI\uBC18\uC601_" + stamp + ".hwpx");
+                        File.Copy(inPath, targetPath, true);
+                        bool openedNew = Convert.ToBoolean(hwp.Open(targetPath, "HWPX", "forceopen:true;versionwarning:false"));
+                        if (!openedNew)
+                            throw new InvalidOperationException("\uC218\uC815\uBCF8 \uD30C\uC77C\uC744 \uD55C\uAE00\uC5D0\uC11C \uC5F4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4: " + targetPath);
+                        appliedPath = targetPath;
+                    }
                 }
                 else
                 {
-                    backupPath = Path.Combine(backupDir, stem + "_backup_" + stamp + ".hwpx");
-                    try { SaveBlockAsHwpx(hwp, backupPath); } catch { backupPath = ""; }
+                    try { hwp.Run("Cancel"); } catch { }
+                    try { hwp.SetPos(0, 0, 0); } catch { }
+                    hwp.Run("SelectAll");
+                    hwp.Run("Delete");
+                    dynamic act = hwp.HAction;
+                    dynamic pset = hwp.HParameterSet.HInsertFile;
+                    act.GetDefault("InsertFile", pset.HSet);
+                    pset.filename = inPath;
+                    try { pset.KeepSection = 0; } catch { }
+                    try { pset.KeepCharshape = 1; } catch { }
+                    try { pset.KeepParashape = 1; } catch { }
+                    try { pset.KeepStyle = 1; } catch { }
+                    bool inserted = false;
+                    try
+                    {
+                        inserted = Convert.ToBoolean(act.Execute("InsertFile", pset.HSet));
+                    }
+                    catch
+                    {
+                        inserted = false;
+                    }
+                    if (!inserted)
+                    {
+                        try { hwp.Run("Undo"); } catch { }
+                        throw new InvalidOperationException(
+                            "\uD55C\uAE00 \uBB38\uC11C\uC5D0 \uC218\uC815\uBCF8\uC744 \uC0BD\uC785\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4(\uBCF4\uC548 \uC2B9\uC778 \uAC70\uBD80 \uB610\uB294 \uD30C\uC77C \uC624\uB958). \uAE30\uC874 \uBCF8\uBB38\uC744 \uB418\uB3CC\uB838\uC2B5\uB2C8\uB2E4."
+                        );
+                    }
+                    try { hwp.Run("MoveDocBegin"); } catch { }
                 }
-            }
 
-            string appliedPath = docPath;
-
-            if (mode == "reload")
-            {
-                string ext = !string.IsNullOrEmpty(docPath) ? Path.GetExtension(docPath).ToLowerInvariant() : "";
-                if (!string.IsNullOrEmpty(docPath) && ext == ".hwpx")
+                return new Dictionary<string, object>
                 {
-                    hwp.Clear(1);
-                    File.Copy(inPath, docPath, true);
-                    hwp.Open(docPath, "HWPX", "forceopen:true;versionwarning:false");
-                    appliedPath = docPath;
-                }
-                else
-                {
-                    string targetDir = !string.IsNullOrEmpty(docPath) ? Path.GetDirectoryName(docPath) : Path.GetDirectoryName(inPath);
-                    string targetPath = Path.Combine(targetDir, stem + "_AI\uBC18\uC601_" + stamp + ".hwpx");
-                    File.Copy(inPath, targetPath, true);
-                    hwp.Open(targetPath, "HWPX", "forceopen:true;versionwarning:false");
-                    appliedPath = targetPath;
-                }
+                    { "ok", true },
+                    { "mode", mode },
+                    { "backupPath", backupPath },
+                    { "appliedPath", appliedPath }
+                };
             }
-            else
+            finally
             {
-                try { hwp.Run("Cancel"); } catch { }
-                try { hwp.SetPos(0, 0, 0); } catch { }
-                hwp.Run("SelectAll");
-                hwp.Run("Delete");
-                dynamic act = hwp.HAction;
-                dynamic pset = hwp.HParameterSet.HInsertFile;
-                act.GetDefault("InsertFile", pset.HSet);
-                pset.filename = inPath;
-                try { pset.KeepSection = 0; } catch { }
-                try { pset.KeepCharshape = 1; } catch { }
-                try { pset.KeepParashape = 1; } catch { }
-                try { pset.KeepStyle = 1; } catch { }
-                act.Execute("InsertFile", pset.HSet);
-                try { hwp.Run("MoveDocBegin"); } catch { }
+                ReleaseRotList(allItems);
             }
-
-            return new Dictionary<string, object>
-            {
-                { "ok", true },
-                { "mode", mode },
-                { "backupPath", backupPath },
-                { "appliedPath", appliedPath }
-            };
         }
 
         private static List<string> BuildLocateCandidates(string rawNeedle)
@@ -786,101 +908,117 @@ namespace HwpAiSidebar
             string needle = opts["text"].Trim();
             var candidates = BuildLocateCandidates(needle);
 
-            var item = SelectInstance(opts);
-            dynamic hwp = item.Hwp;
-
-            try { hwp.Run("Cancel"); } catch { }
-            try { hwp.Run("MoveDocBegin"); } catch { }
-
-            dynamic act = hwp.HAction;
-            dynamic pset = hwp.HParameterSet.HFindReplace;
-
-            bool found = false;
-            string matchedNeedle = needle;
-
-            foreach (string cand in candidates)
+            List<RotHwp> allItems = null;
+            try
             {
+                var item = SelectInstance(opts, out allItems);
+                dynamic hwp = item.Hwp;
+
                 try { hwp.Run("Cancel"); } catch { }
                 try { hwp.Run("MoveDocBegin"); } catch { }
 
-                act.GetDefault("RepeatFind", pset.HSet);
-                pset.FindString = cand;
-                try { pset.Direction = 2; } catch { }
-                try { pset.IgnoreMessage = 1; } catch { }
-                try { pset.MatchCase = 0; } catch { }
-                try { pset.WholeWordOnly = 0; } catch { }
-                try { pset.SeveralWords = 0; } catch { }
-                try { pset.FindType = 1; } catch { }
+                dynamic act = hwp.HAction;
+                dynamic pset = hwp.HParameterSet.HFindReplace;
 
-                try
+                bool found = false;
+                string matchedNeedle = needle;
+
+                foreach (string cand in candidates)
                 {
-                    found = Convert.ToBoolean(act.Execute("RepeatFind", pset.HSet));
-                }
-                catch
-                {
-                    found = false;
+                    try { hwp.Run("Cancel"); } catch { }
+                    try { hwp.Run("MoveDocBegin"); } catch { }
+
+                    act.GetDefault("RepeatFind", pset.HSet);
+                    pset.FindString = cand;
+                    try { pset.Direction = 2; } catch { }
+                    try { pset.IgnoreMessage = 1; } catch { }
+                    try { pset.MatchCase = 0; } catch { }
+                    try { pset.WholeWordOnly = 0; } catch { }
+                    try { pset.SeveralWords = 0; } catch { }
+                    try { pset.FindType = 1; } catch { }
+
+                    try
+                    {
+                        found = Convert.ToBoolean(act.Execute("RepeatFind", pset.HSet));
+                    }
+                    catch
+                    {
+                        found = false;
+                    }
+
+                    if (found)
+                    {
+                        matchedNeedle = cand;
+                        break;
+                    }
                 }
 
-                if (found)
+                long hwnd = SafeHwnd(hwp);
+                if (hwnd != 0)
                 {
-                    matchedNeedle = cand;
-                    break;
+                    IntPtr ptr = new IntPtr(hwnd);
+                    if (IsIconic(ptr)) ShowWindow(ptr, SW_RESTORE);
+                    SetForegroundWindow(ptr);
                 }
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "found", found },
+                    { "needle", matchedNeedle }
+                };
             }
-
-            long hwnd = SafeHwnd(hwp);
-            if (hwnd != 0)
+            finally
             {
-                IntPtr ptr = new IntPtr(hwnd);
-                if (IsIconic(ptr)) ShowWindow(ptr, SW_RESTORE);
-                SetForegroundWindow(ptr);
+                ReleaseRotList(allItems);
             }
-
-            return new Dictionary<string, object>
-            {
-                { "ok", true },
-                { "found", found },
-                { "needle", matchedNeedle }
-            };
         }
 
         private static Dictionary<string, object> CmdSelection(Dictionary<string, string> opts)
         {
-            var item = SelectInstance(opts);
-            dynamic hwp = item.Hwp;
-            TryRegisterSecurityModule(hwp);
-
-            int sList, sPara, sPos, eList, ePara, ePos, selMode;
-            bool hasSel = TryGetSelectionRange(hwp, out sList, out sPara, out sPos, out eList, out ePara, out ePos, out selMode);
-            string text = "";
-
-            if (hasSel)
+            List<RotHwp> allItems = null;
+            try
             {
-                try
+                var item = SelectInstance(opts, out allItems);
+                dynamic hwp = item.Hwp;
+                TryRegisterSecurityModule(hwp);
+
+                int sList, sPara, sPos, eList, ePara, ePos, selMode;
+                bool hasSel = TryGetSelectionRange(hwp, out sList, out sPara, out sPos, out eList, out ePara, out ePos, out selMode);
+                string text = "";
+
+                if (hasSel)
                 {
-                    var raw = hwp.GetTextFile("TEXT", "saveblock");
-                    text = raw == null ? "" : Convert.ToString(raw);
+                    try
+                    {
+                        var raw = hwp.GetTextFile("TEXT", "saveblock");
+                        text = raw == null ? "" : Convert.ToString(raw);
+                    }
+                    catch
+                    {
+                        text = "";
+                    }
                 }
-                catch
+
+                text = (text ?? "").Replace("\r\n", "\n").Replace("\r", "\n");
+                if (text.EndsWith("\n")) text = text.TrimEnd('\n');
+
+                bool valid = hasSel && !string.IsNullOrWhiteSpace(text);
+                return new Dictionary<string, object>
                 {
-                    text = "";
-                }
+                    { "ok", true },
+                    { "hasSelection", valid },
+                    { "selectionMode", selMode },
+                    { "text", valid ? text : "" },
+                    { "start", new Dictionary<string, object> { { "list", sList }, { "para", sPara }, { "pos", sPos } } },
+                    { "end", new Dictionary<string, object> { { "list", eList }, { "para", ePara }, { "pos", ePos } } },
+                    { "instance", DescribeInstance(item) }
+                };
             }
-
-            text = (text ?? "").Replace("\r\n", "\n").Replace("\r", "\n");
-            if (text.EndsWith("\n")) text = text.TrimEnd('\n');
-
-            bool valid = hasSel && !string.IsNullOrWhiteSpace(text);
-            return new Dictionary<string, object>
+            finally
             {
-                { "ok", true },
-                { "hasSelection", valid },
-                { "selectionMode", selMode },
-                { "text", valid ? text : "" },
-                { "start", new Dictionary<string, object> { { "list", sList }, { "para", sPara }, { "pos", sPos } } },
-                { "end", new Dictionary<string, object> { { "list", eList }, { "para", ePara }, { "pos", ePos } } },
-                { "instance", DescribeInstance(item) }
-            };
+                ReleaseRotList(allItems);
+            }
         }
 
         private static Dictionary<string, object> CmdRegisterModule(Dictionary<string, string> opts)

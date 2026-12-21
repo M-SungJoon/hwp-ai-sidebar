@@ -75,9 +75,13 @@ namespace HwpAiSidebar
         private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
         [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+        [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
         private const uint GW_OWNER = 4;
+        private const uint GA_ROOT = 2;
         private const int GWL_STYLE = -16;
         private const int GWL_EXSTYLE = -20;
         private const int WS_MAXIMIZEBOX = 0x00010000;
@@ -99,6 +103,8 @@ namespace HwpAiSidebar
             public bool enabled = true;
             public string side = "right";
             public int width = 440;
+            public long targetHwnd = 0;
+            public string targetDocName = "";
         }
 
         public static int Run(string url, string stateFile, string profileDir, int width)
@@ -178,6 +184,22 @@ namespace HwpAiSidebar
                                     int w = Convert.ToInt32(parsed["width"]);
                                     if (w >= 340 && w <= 720) cfg.width = w;
                                 }
+                                if (parsed.ContainsKey("targetHwnd") && parsed["targetHwnd"] != null)
+                                {
+                                    cfg.targetHwnd = Convert.ToInt64(parsed["targetHwnd"]);
+                                }
+                                else
+                                {
+                                    cfg.targetHwnd = 0;
+                                }
+                                if (parsed.ContainsKey("targetDocName") && parsed["targetDocName"] != null)
+                                {
+                                    cfg.targetDocName = Convert.ToString(parsed["targetDocName"]) ?? "";
+                                }
+                                else
+                                {
+                                    cfg.targetDocName = "";
+                                }
                             }
                         }
                     }
@@ -200,17 +222,41 @@ namespace HwpAiSidebar
                     }
 
                     IntPtr fg = GetForegroundWindow();
-                    IntPtr hwpHwnd = FindActiveHangulWindow(fg, lastHwpHwnd);
+                    IntPtr hwpHwnd = FindConnectedHangulWindow(cfg);
 
                     if (hwpHwnd == IntPtr.Zero || !IsWindow(hwpHwnd))
                     {
+                        if (dockedMaximized && dockedMaximizedHwnd != IntPtr.Zero && IsWindow(dockedMaximizedHwnd) && !IsIconic(dockedMaximizedHwnd))
+                        {
+                            ShowWindow(dockedMaximizedHwnd, SW_MAXIMIZE);
+                            dockedMaximized = false;
+                            dockedMaximizedHwnd = IntPtr.Zero;
+                        }
                         if (lastTopmost)
                         {
                             SetWindowPos(sidebarHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOACTIVATE);
                             lastTopmost = false;
                         }
+                        if (minimizedByUs && IsIconic(sidebarHwnd))
+                        {
+                            ShowWindow(sidebarHwnd, SW_RESTORE);
+                            minimizedByUs = false;
+                        }
+                        lastHwpHwnd = IntPtr.Zero;
+                        lastTargetRect = new RECT();
                         Thread.Sleep(200);
                         continue;
+                    }
+
+                    if (lastHwpHwnd != IntPtr.Zero && lastHwpHwnd != hwpHwnd)
+                    {
+                        if (dockedMaximized && dockedMaximizedHwnd == lastHwpHwnd && IsWindow(dockedMaximizedHwnd) && !IsIconic(dockedMaximizedHwnd))
+                        {
+                            ShowWindow(dockedMaximizedHwnd, SW_MAXIMIZE);
+                        }
+                        dockedMaximized = false;
+                        dockedMaximizedHwnd = IntPtr.Zero;
+                        lastTargetRect = new RECT();
                     }
 
                     lastHwpHwnd = hwpHwnd;
@@ -425,51 +471,38 @@ namespace HwpAiSidebar
 
         private static bool IsHangulForeground(IntPtr fg, IntPtr mainHwpHwnd)
         {
-            if (fg == IntPtr.Zero) return false;
+            if (fg == IntPtr.Zero || mainHwpHwnd == IntPtr.Zero) return false;
             if (fg == mainHwpHwnd) return true;
+            IntPtr root = GetAncestor(fg, GA_ROOT);
+            if (root == mainHwpHwnd) return true;
             IntPtr cur = fg;
             for (int depth = 0; depth < 8 && cur != IntPtr.Zero; depth++)
             {
                 if (cur == mainHwpHwnd) return true;
                 cur = GetWindow(cur, GW_OWNER);
             }
-            uint fgPid, hwpPid;
-            GetWindowThreadProcessId(fg, out fgPid);
-            GetWindowThreadProcessId(mainHwpHwnd, out hwpPid);
-            return fgPid != 0 && fgPid == hwpPid;
+            return false;
         }
 
-        private static IntPtr FindActiveHangulWindow(IntPtr fg, IntPtr preferred)
+        private static IntPtr FindConnectedHangulWindow(DockConfig cfg)
         {
+            // No connected Hangul document -> stay as an independent free-floating window
+            if (cfg == null || cfg.targetHwnd == 0) return IntPtr.Zero;
+
             var hwpPids = new HashSet<uint>();
             foreach (var p in Process.GetProcessesByName("Hwp"))
                 hwpPids.Add((uint)p.Id);
-
             if (hwpPids.Count == 0) return IntPtr.Zero;
 
-            if (fg != IntPtr.Zero)
+            IntPtr target = new IntPtr(cfg.targetHwnd);
+            if (IsWindow(target))
             {
-                IntPtr resolved = ResolveMainHangulWindow(fg, hwpPids);
-                if (resolved != IntPtr.Zero) return resolved;
+                IntPtr root = GetAncestor(target, GA_ROOT);
+                if (root != IntPtr.Zero) target = root;
+                if (IsMainHangulWindow(target, hwpPids)) return target;
             }
 
-            if (preferred != IntPtr.Zero && IsMainHangulWindow(preferred, hwpPids))
-            {
-                return preferred;
-            }
-
-            IntPtr first = IntPtr.Zero;
-            EnumWindows((hWnd, lParam) =>
-            {
-                if (IsMainHangulWindow(hWnd, hwpPids))
-                {
-                    first = hWnd;
-                    return false;
-                }
-                return true;
-            }, IntPtr.Zero);
-
-            return first;
+            return IntPtr.Zero;
         }
     }
 }
