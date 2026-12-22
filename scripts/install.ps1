@@ -104,23 +104,32 @@ if (-not $DryRun) {
             throw "다운로드한 파일이 올바른 Windows 설치 실행 파일이 아닙니다."
         }
 
-        # SHA256SUMS.txt가 릴리스에 함께 있으면 해시 검증
+        # SHA256SUMS.txt로 해시 검증 (확인할 수 없으면 설치하지 않음)
+        $expectedHash = ""
         if ($sumsUrl) {
+            $sumsPath = "$tmpPath.sha256"
             try {
-                $sumsText = Invoke-RestMethod -Uri $sumsUrl -Headers @{ "User-Agent" = "hwp-ai-sidebar-installer" } -TimeoutSec 10
-                $expectedLine = ($sumsText -split "`r?`n") | Where-Object { $_ -match ([regex]::Escape($assetName) + "\s*$") } | Select-Object -First 1
-                if ($expectedLine -and $expectedLine -match "^([0-9a-fA-F]{64})\s+") {
-                    $expectedHash = $Matches[1].ToLowerInvariant()
-                    $actualHash = (Get-FileHash -Path $tmpPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                    if ($actualHash -ne $expectedHash) {
-                        throw "SHA-256 무결성 검증 실패 (expected=$expectedHash, actual=$actualHash)"
+                Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -Headers @{ "User-Agent" = "hwp-ai-sidebar-installer" } -UseBasicParsing -TimeoutSec 15
+                foreach ($line in [System.IO.File]::ReadAllLines($sumsPath)) {
+                    if ($line -match "^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$" -and $Matches[2] -eq $assetName) {
+                        $expectedHash = $Matches[1].ToLowerInvariant()
+                        break
                     }
-                    Write-Host "  SHA-256 무결성 검증 통과" -ForegroundColor Green
                 }
             } catch {
-                if ($_.Exception.Message -like "SHA-256*") { throw }
+                Write-Host "  체크섬 파일을 받지 못했습니다: $($_.Exception.Message)" -ForegroundColor DarkYellow
+            } finally {
+                Remove-Item -LiteralPath $sumsPath -Force -ErrorAction SilentlyContinue
             }
         }
+        if (-not $expectedHash) {
+            throw "설치 파일의 체크섬(SHA-256)을 확인할 수 없어 설치를 중단했습니다. 잠시 후 다시 시도하거나 https://github.com/$Repo/releases 에서 직접 받아 주세요."
+        }
+        $actualHash = (Get-FileHash -LiteralPath $tmpPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 무결성 검증 실패 (expected=$expectedHash, actual=$actualHash)"
+        }
+        Write-Host "  SHA-256 무결성 검증 통과" -ForegroundColor Green
 
         # 3. 무인 설치 실행 (관리자 권한 불필요)
         Write-Host "[3/4] 프로그램 설치 중 ($InstallDir)..."

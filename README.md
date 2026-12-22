@@ -34,6 +34,9 @@ Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이�
    - 포터블 Node.js 런타임과 필요한 패키지가 함께 설치되므로 **Node.js를 따로 설치할 필요가 없습니다.**
    - `%LocalAppData%\HwpAiSidebar\app`에 설치되어 **Windows 관리자 권한 없이** 설치·업데이트됩니다.
    - 사용자 설정·예외 규칙·문서 백업은 `%LocalAppData%\HwpAiSidebar\data`에 분리 저장되므로 업데이트해도 유지됩니다.
+   - 불러오기에 쓴 임시 파일은 자동으로 지워집니다. 지난 검토 기록과 오래된 백업은 설정의 **저장 공간**에서 직접 정리합니다.
+   - 검토를 요청하면 문서 본문과 선택한 참고 자료가 선택한 AI 서비스(OpenAI·Anthropic·Google)로 전송됩니다. 서비스마다 처음 한 번 안내합니다.
+   - Claude·Gemini의 명령 실행은 기본으로 꺼져 있으며, 설정에서 허용할 수 있습니다.
 2. 사용할 **AI 앱 또는 CLI 중 하나 이상을 본인 계정으로 로그인**합니다 (별도 API 키 불필요, 사이드바에서 언제든 전환 가능):
    - **Codex (ChatGPT 구독)**: Windows Codex 앱 로그인(내장 CLI 자동 감지) 또는 `codex login`
    - **Claude (Claude 구독)**: `claude auth login` (Claude 앱 내장 CLI 및 `~/.local/bin` 자동 감지)

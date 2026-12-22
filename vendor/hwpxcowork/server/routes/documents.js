@@ -179,6 +179,8 @@ export function installDocumentRoutes(routeCtx) {
     res.json(await service.propose(req.params.id, b, req.user));
   }));
   app.patch('/api/docs/:id/proposals/:pid', auth, wrap(async (req, res) => res.json(await service.patchProposal(req.params.id, req.params.pid, req.body || {}, req.user))));
+  // [hwp-ai-sidebar] 고른 제안 묶음을 한 거래로(service.proposalBatch)
+  app.post('/api/docs/:id/proposal-batch', auth, wrap(async (req, res) => res.json(await service.proposalBatch(req.params.id, req.body || {}, req.user))));
   app.post('/api/docs/:id/proposals/:pid/apply', auth, wrap(async (req, res) => res.json(await service.applyProposal(req.params.id, req.params.pid, req.user))));
   app.post('/api/docs/:id/proposals/:pid/reject', auth, wrap(async (req, res) => res.json(await service.rejectProposal(req.params.id, req.params.pid, req.user))));
   // [hwpx-cowork] 2026-12-10 서식 묶음 검토 — 반영 앞·뒤 쪽 그림(server/format-bundle.js bundlePreview)

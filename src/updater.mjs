@@ -77,6 +77,15 @@ function summarizeReleaseNotes(body) {
   return joined.length > 500 ? `${joined.slice(0, 497)}...` : joined;
 }
 
+/** SHA256SUMS.txt('<해시>  <파일 이름>' 줄들)에서 그 파일의 해시. 없으면 빈 글 */
+export function findSha256(sumsText, fileName) {
+  for (const line of String(sumsText || '').split(/\r?\n/)) {
+    const m = /^([0-9a-f]{64})\s+\*?(.+?)\s*$/i.exec(line);
+    if (m && m[2] === fileName) return m[1].toLowerCase();
+  }
+  return '';
+}
+
 export function cleanupOldUpdateFiles() {
   try {
     if (!fs.existsSync(UPDATES_DIR)) return;
@@ -126,6 +135,24 @@ export class UpdateManager {
       installerAsset: this.state.installerAsset ? { ...this.state.installerAsset } : null,
       progress: this.state.progress ? { ...this.state.progress } : null,
     };
+  }
+
+  /** 설치 파일의 기대 해시. GitHub 가 준 digest, 없으면 같은 릴리스의 SHA256SUMS.txt. 둘 다 없으면 설치하지 않는다 */
+  async _expectedSha256(asset) {
+    const digest = /^sha256:([0-9a-f]{64})$/i.exec(String(asset.digest || '').trim());
+    if (digest) return digest[1].toLowerCase();
+    const sumsUrl = new URL('SHA256SUMS.txt', asset.downloadUrl).href;
+    let found = '';
+    try {
+      const resp = await fetch(sumsUrl, {
+        headers: { 'User-Agent': `hwp-ai-sidebar/${this.currentVersion}` },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (resp.ok && (!resp.url || isAllowedDownloadUrl(resp.url))) found = findSha256(await resp.text(), asset.name);
+    } catch { /* 아래에서 설치를 멈춘다 */ }
+    if (!found) throw new Error('설치 파일의 체크섬(SHA-256)을 확인할 수 없어 업데이트를 중단했습니다. 잠시 후 다시 시도하거나 릴리스 페이지에서 직접 받아 주세요.');
+    return found;
   }
 
   async _checkViaWebRedirect() {
@@ -304,6 +331,7 @@ export class UpdateManager {
       this.state.progress = { downloadedBytes: 0, totalBytes: asset.size || 0, percent: 0 };
 
       try {
+        const expectedHash = await this._expectedSha256(asset);
         const resp = await fetch(asset.downloadUrl, {
           headers: { 'User-Agent': `hwp-ai-sidebar/${this.currentVersion}` },
           redirect: 'follow',
@@ -354,14 +382,9 @@ export class UpdateManager {
           throw new Error('다운로드한 파일이 올바른 Windows 설치 실행 파일이 아닙니다.');
         }
 
-        // Verify SHA-256 digest if GitHub Releases provided one
-        if (asset.digest && asset.digest.toLowerCase().startsWith('sha256:')) {
-          const expected = asset.digest.slice('sha256:'.length).trim().toLowerCase();
-          const actual = hash.digest('hex').toLowerCase();
-          if (expected && actual !== expected) {
-            try { fs.unlinkSync(partPath); } catch {}
-            throw new Error('설치 파일 무결성(SHA-256) 검증에 실패했습니다. 다시 시도해 주세요.');
-          }
+        if (hash.digest('hex') !== expectedHash) {
+          try { fs.unlinkSync(partPath); } catch {}
+          throw new Error('설치 파일 무결성(SHA-256) 검증에 실패했습니다. 다시 시도해 주세요.');
         }
 
         if (fs.existsSync(targetPath)) {

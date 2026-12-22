@@ -67,6 +67,7 @@ jobs:
           node --check src/hwp-bridge.mjs
           node --check src/hwp-patch-plan.mjs
           node --check src/hwp-sync.mjs
+          node --check src/storage.mjs
           node --check ui/app.js
 
       - name: Run unit tests

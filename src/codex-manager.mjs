@@ -13,6 +13,7 @@ export const AI_PROVIDERS = Object.freeze({
     id: 'codex',
     label: 'Codex (ChatGPT)',
     shortLabel: 'Codex',
+    company: 'OpenAI(ChatGPT)',
     loginHint: 'ChatGPT 구독 계정 (Codex 앱 로그인 또는 codex login · API 키 미사용)',
     efforts: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
     defaultEffort: 'medium',
@@ -32,6 +33,7 @@ export const AI_PROVIDERS = Object.freeze({
     id: 'claude-code',
     label: 'Claude (Claude Code)',
     shortLabel: 'Claude',
+    company: 'Anthropic(Claude)',
     loginHint: 'Claude 구독 계정 (claude auth login · API 키 미사용)',
     efforts: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']),
     defaultEffort: 'medium',
@@ -50,6 +52,7 @@ export const AI_PROVIDERS = Object.freeze({
     id: 'antigravity',
     label: 'Gemini (Antigravity)',
     shortLabel: 'Gemini',
+    company: 'Google(Gemini)',
     loginHint: 'Google Antigravity 로그인 (agy · Gemini·Antigravity 모델)',
     efforts: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']),
     defaultEffort: 'medium',
@@ -471,7 +474,7 @@ function appendCliCommandArgs(args, provider, detected) {
 }
 
 export class CodexWorkerManager {
-  constructor({ mcpUrl, token, provider = 'codex', model = '', effort = 'medium', cliPath = '' }) {
+  constructor({ mcpUrl, token, provider = 'codex', model = '', effort = 'medium', cliPath = '', allowShell = false }) {
     this.mcpUrl = mcpUrl;
     this.token = token;
     this.proc = null;
@@ -480,10 +483,16 @@ export class CodexWorkerManager {
     this.provider = normalizeProvider(provider);
     this.model = String(model || '').trim();
     this.effort = sanitizeEffort(this.provider, effort, { allowEmpty: true });
+    this.allowShell = allowShell === true;
     this.cliPath = String(cliPath || '').trim();
     this.resolvedCli = null;
     this.logs = [];
     this.lastCheck = null;
+  }
+
+  _env() {
+    // 코어는 이 값이 '0' 이 아니면 Claude·Gemini 에 명령 실행 도구를 준다(server/personal-instructions.js runnerShellOn)
+    return { ...process.env, HWPX_COWORK_TOKEN: this.token, HWPX_COWORK_RUNNER_SHELL: this.allowShell ? '1' : '0' };
   }
 
   _log(line, stream = 'stdout') {
@@ -530,7 +539,7 @@ export class CodexWorkerManager {
         args,
         {
           cwd: path.join(ROOT, 'vendor', 'hwpxcowork'),
-          env: { ...process.env, HWPX_COWORK_TOKEN: this.token },
+          env: this._env(),
           timeout: 60_000,
           windowsHide: true,
         },
@@ -590,7 +599,7 @@ export class CodexWorkerManager {
 
     const child = spawn(process.execPath, args, {
       cwd: path.join(ROOT, 'vendor', 'hwpxcowork'),
-      env: { ...process.env, HWPX_COWORK_TOKEN: this.token },
+      env: this._env(),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });

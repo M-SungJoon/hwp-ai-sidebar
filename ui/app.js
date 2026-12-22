@@ -315,7 +315,7 @@ function hideAlert() {
 
 function hideAllInlineConfirms() {
   pendingConfirm = null;
-  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar', 'cancelReqConfirm']) {
+  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar', 'cancelReqConfirm', 'transferConfirm', 'allowShellConfirm', 'storageConfirm']) {
     const el = $(id);
     if (el) {
       el.classList.add('hidden');
@@ -364,6 +364,7 @@ async function api(url, opts = {}) {
   if (!res.ok || (data && data.ok === false)) {
     const err = new Error((data && data.error) || `요청 실패 (${res.status})`);
     err.code = data?.code || '';
+    err.payload = data;
     throw err;
   }
   return data;
@@ -3048,7 +3049,7 @@ async function saveEditedProposal(pid, { applyAfter = false } = {}) {
   }
 }
 
-async function submitReview() {
+async function submitReview({ acknowledgeTransfer = '' } = {}) {
   if (isRequestRunning()) return;
   if (!state.session?.docId) return showAlert('먼저 상단에서 [문서 불러오기]를 눌러 주세요.', 'error');
   const instruction = $('instructionInput').value.trim();
@@ -3095,6 +3096,7 @@ async function submitReview() {
       effort,
       preserveStructure,
       focusCategories,
+      ...(acknowledgeTransfer ? { acknowledgeTransfer } : {}),
       ...(selectedAttachments.length ? { attachments: selectedAttachments } : {}),
     };
     if (state.scope === 'selection' && state.selection?.text) {
@@ -3113,7 +3115,16 @@ async function submitReview() {
     updateTabUI();
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error');
+    if (e.code === 'AI_TRANSFER_NOTICE') {
+      showInlineConfirm({
+        containerId: 'transferConfirm',
+        message: `${e.message} 이 안내는 AI 서비스마다 한 번만 표시됩니다.`,
+        confirmLabel: '확인하고 요청',
+        onConfirm: () => submitReview({ acknowledgeTransfer: e.payload.provider }),
+      });
+    } else {
+      showAlert(e.message, 'error');
+    }
   } finally {
     state.busy = false;
     renderHeader();
@@ -3637,7 +3648,11 @@ function setDrawerOpen(drawerId, open) {
     if (open) el.classList.toggle('hidden', id !== drawerId);
     else if (id === drawerId) el.classList.add('hidden');
   }
-  if (open && drawerId === 'settingsDrawer') hydrateSettingsFromState({ force: true });
+  if (open && drawerId === 'settingsDrawer') {
+    hydrateSettingsFromState({ force: true });
+    $('allowShellCheck').checked = state.aiSettings?.allowShell === true;
+    loadStorageUsage();
+  }
   if (open && drawerId === 'exceptionsDrawer') renderExceptionsDrawer();
 
   const settingsOpen = !$('settingsDrawer')?.classList.contains('hidden');
@@ -3665,7 +3680,7 @@ $('reconnectServerBtn').addEventListener('click', () => pollState());
 $('applyModeSelect').addEventListener('change', savePrefs);
 $('trackedCheck').addEventListener('change', savePrefs);
 $('saveFirstCheck').addEventListener('change', savePrefs);
-$('reviewBtn').addEventListener('click', submitReview);
+$('reviewBtn').addEventListener('click', () => submitReview());
 $('retryReviewBtn').addEventListener('click', () => {
   if (state.lastSubmittedInstruction && !$('instructionInput').value.trim()) {
     $('instructionInput').value = state.lastSubmittedInstruction;
@@ -4765,6 +4780,106 @@ $('registerDllBtn').addEventListener('click', async () => {
     btn.disabled = false;
     btn.textContent = '등록';
   }
+});
+
+async function setAllowShell(allow) {
+  const box = $('allowShellCheck');
+  box.disabled = true;
+  try {
+    const res = await api('/api/sidebar/ai-shell', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allow }),
+    });
+    state.aiSettings = res.aiSettings;
+    state.codex = res.codex;
+    showAlert(allow ? 'Claude·Gemini의 명령 실행을 허용했습니다.' : 'Claude·Gemini의 명령 실행을 막았습니다.', 'success');
+  } catch (e) {
+    showAlert(e.message, 'error');
+  } finally {
+    box.disabled = false;
+    box.checked = state.aiSettings?.allowShell === true;
+  }
+}
+
+$('allowShellCheck').addEventListener('change', () => {
+  const box = $('allowShellCheck');
+  const allow = box.checked;
+  box.checked = !allow;
+  if (isRequestRunning()) return showAlert('AI 검토가 끝난 뒤에 바꿀 수 있습니다.', 'error');
+  if (!allow) return setAllowShell(false);
+  showInlineConfirm({
+    containerId: 'allowShellConfirm',
+    message: '허용하면 AI가 내 계정 권한으로 이 PC의 파일을 읽고 바꾸거나 프로그램을 실행할 수 있습니다. 문서나 참고 자료에 숨은 지시문이 있으면 악용될 수 있습니다.',
+    confirmLabel: '허용',
+    confirmBtnClass: 'btn-danger-ghost',
+    danger: true,
+    onConfirm: () => setAllowShell(true),
+  });
+});
+
+const fmtStorage = (bytes) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}GB` : fmtSize(bytes) || '0MB');
+
+function renderStorageUsage(s) {
+  const total = s.documents.bytes + s.backups.bytes + s.work.bytes;
+  $('storageHint').textContent = `전체 ${fmtStorage(total)} · 검토 기록 ${s.documents.count}건 ${fmtStorage(s.documents.bytes)} · 한글 백업 ${s.backups.count}개 ${fmtStorage(s.backups.bytes)} · 임시 파일 ${fmtStorage(s.work.bytes)}`;
+  const { documents, backups } = s.removable;
+  const any = documents.count + backups.count > 0;
+  $('storagePlanHint').textContent = any
+    ? `정리하면 검토 기록 ${documents.count}건, 백업 ${backups.count}개를 지워 ${fmtStorage(documents.bytes + backups.bytes)}를 비웁니다.`
+    : '이 기간에 해당하는 정리할 자료가 없습니다.';
+  $('storageCleanBtn').disabled = !any;
+}
+
+let storageLoadSeq = 0;
+async function loadStorageUsage() {
+  const seq = ++storageLoadSeq;
+  $('storageCleanBtn').disabled = true;
+  $('storagePlanHint').textContent = '';
+  try {
+    const res = await api(`/api/sidebar/storage?days=${$('storageDaysSelect').value}`);
+    if (seq !== storageLoadSeq) return;
+    state.storage = res.storage;
+    renderStorageUsage(res.storage);
+  } catch (e) {
+    if (seq === storageLoadSeq) $('storageHint').textContent = `사용량을 확인하지 못했습니다: ${e.message}`;
+  }
+}
+
+$('storageDaysSelect').addEventListener('change', () => {
+  hideAllInlineConfirms();
+  loadStorageUsage();
+});
+
+$('storageCleanBtn').addEventListener('click', () => {
+  const { days, removable } = state.storage;
+  showInlineConfirm({
+    containerId: 'storageConfirm',
+    message: `검토 기록 ${removable.documents.count}건(제안·메모·참고 자료 포함)과 백업 ${removable.backups.count}개를 완전히 지웁니다. 되돌릴 수 없습니다. 지금 문서와 최근 7일 백업, 문서마다 최신 백업 3개는 남고, 한글 원본 파일은 건드리지 않습니다.`,
+    confirmLabel: '완전히 지우기',
+    confirmBtnClass: 'btn-danger-ghost',
+    danger: true,
+    onConfirm: async () => {
+      ++storageLoadSeq;
+      $('storageCleanBtn').disabled = true;
+      $('storagePlanHint').textContent = '정리하는 중...';
+      try {
+        const res = await api('/api/sidebar/storage/cleanup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ days }),
+        });
+        state.storage = res.storage;
+        renderStorageUsage(res.storage);
+        const { documents, backups, failed } = res.removed;
+        const failNote = failed.length ? ` 검토 기록 ${failed.length}건은 지우지 못했습니다.` : '';
+        showAlert(`${fmtStorage(documents.bytes + backups.bytes)}를 비웠습니다.${failNote}`, failed.length ? 'info' : 'success');
+      } catch (e) {
+        showAlert(e.message, 'error');
+        loadStorageUsage();
+      }
+    },
+  });
 });
 
 let updateProgressTimer = null;

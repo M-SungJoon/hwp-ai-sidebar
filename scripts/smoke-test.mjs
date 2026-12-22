@@ -48,7 +48,7 @@ try {
   const rev = await (await fetch(`${base}/api/sidebar/docs/${docId}/review`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ instruction: '오탈자를 검토해 주세요.' }),
+    body: JSON.stringify({ instruction: '오탈자를 검토해 주세요.', provider: 'codex', acknowledgeTransfer: 'codex' }),
   })).json();
   assert.equal(rev.ok, true, JSON.stringify(rev));
   assert.ok(rev.request?.rid != null, 'rid created');

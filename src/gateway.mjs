@@ -17,6 +17,7 @@ import {
   stopHwpBridge,
 } from './hwp-bridge.mjs';
 import { createHwpSync } from './hwp-sync.mjs';
+import { createStorage } from './storage.mjs';
 import {
   CodexWorkerManager,
   AI_PROVIDERS,
@@ -123,7 +124,7 @@ function defaultAiSettings() {
   for (const id of AI_PROVIDER_ORDER) {
     profiles[id] = { model: '', effort: AI_PROVIDERS[id].defaultEffort, cliPath: '' };
   }
-  return { provider: 'codex', profiles };
+  return { provider: 'codex', profiles, allowShell: false, transferAck: {} };
 }
 
 function normalizeAiSettings(raw) {
@@ -142,7 +143,11 @@ function normalizeAiSettings(raw) {
       };
     }
   }
-  return { provider, profiles };
+  const transferAck = {};
+  for (const id of AI_PROVIDER_ORDER) {
+    if (typeof raw.transferAck?.[id] === 'string') transferAck[id] = raw.transferAck[id];
+  }
+  return { provider, profiles, allowShell: raw.allowShell === true, transferAck };
 }
 
 function readAiSettings() {
@@ -158,7 +163,7 @@ function readAiSettings() {
   }
 }
 
-function writeAiSettings({ provider, model, effort, cliPath } = {}) {
+function writeAiSettings({ provider, model, effort, cliPath, allowShell, transferAck } = {}) {
   const cur = readAiSettings();
   const nextProvider = provider !== undefined ? normalizeProvider(provider) : cur.provider;
   const profiles = { ...cur.profiles };
@@ -170,7 +175,12 @@ function writeAiSettings({ provider, model, effort, cliPath } = {}) {
       cliPath: cliPath !== undefined ? String(cliPath ?? '').trim() : prevProfile.cliPath,
     };
   }
-  const next = { provider: nextProvider, profiles };
+  const next = {
+    provider: nextProvider,
+    profiles,
+    allowShell: typeof allowShell === 'boolean' ? allowShell : cur.allowShell,
+    transferAck: { ...cur.transferAck, ...(transferAck || {}) },
+  };
   fs.writeFileSync(AI_SETTINGS_PATH, JSON.stringify(next, null, 2), 'utf-8');
   return next;
 }
@@ -1149,6 +1159,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     model: initialProfile.model,
     effort: initialProfile.effort,
     cliPath: initialProfile.cliPath,
+    allowShell: initialAi.allowShell,
   });
   if (autoStartCodex) {
     codex.start({
@@ -1268,13 +1279,22 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       const msg = typeof payload === 'object' ? (payload.message || payload.error || JSON.stringify(payload)) : String(payload);
       const err = new Error(msg || `코어 API 오류 (${res.status})`);
       err.status = res.status;
-      if (payload && typeof payload === 'object' && payload.code) {
-        err.code = String(payload.code);
-      }
+      // 코어는 오류 코드를 error 칸에 싣는다({ error: 'SECTIONS', message })
+      const errCode = payload && typeof payload === 'object' ? (payload.code || payload.error) : '';
+      if (/^[A-Z][A-Z0-9_]*$/.test(String(errCode || ''))) err.code = String(errCode);
       throw err;
     }
     return payload;
   }
+
+  const storage = createStorage({
+    snapshotDir: SNAPSHOT_DIR,
+    outDir: OUT_DIR,
+    backupDir: BACKUP_DIR,
+    docsDir: path.join(COWORK_DATA_DIR, 'docs'),
+    deleteDoc: (id) => coreFetch(`/api/docs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    protectedDocs: () => [session.docId, hwpSync.docId],
+  });
 
   const app = express();
 
@@ -1435,6 +1455,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     } else {
       doc = await createFreshDoc();
     }
+    storage.discard(snap.outPath);
 
     session.title = doc.title || fileName;
     session.sourcePath = snap.sourcePath || '';
@@ -1507,6 +1528,19 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       return res.status(400).json({ ok: false, error: '검토 지시 내용을 입력해 주세요.' });
     }
     const activeProvider = normalizeProvider(provider || codex.provider);
+    // 문서 내용이 외부 AI 서비스로 나간다는 안내를 서비스마다 한 번 확인받는다
+    if (!readAiSettings().transferAck[activeProvider]) {
+      if (req.body?.acknowledgeTransfer !== activeProvider) {
+        const { company } = getProviderMeta(activeProvider);
+        return res.status(409).json({
+          ok: false,
+          code: 'AI_TRANSFER_NOTICE',
+          provider: activeProvider,
+          error: `검토를 요청하면 문서 본문, 지시 내용, 선택한 참고 자료가 인터넷을 통해 ${company}에 전송됩니다. 외부로 보내도 되는 문서인지 확인해 주세요.`,
+        });
+      }
+      writeAiSettings({ transferAck: { [activeProvider]: new Date().toISOString() } });
+    }
     const cleanModel = String(model || '').trim();
     let cleanEffort = sanitizeEffort(activeProvider, effort, { allowEmpty: true });
 
@@ -2001,113 +2035,39 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       return res.status(400).json({ ok: false, error: '처리할 제안 번호가 없습니다.' });
     }
 
-    if (action === 'reopen') {
-      let processed = 0;
-      const failed = [];
-      for (const pid of pids) {
-        try {
-          await coreFetch(`/api/docs/${id}/proposals/${pid}/reopen`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-          });
-          processed++;
-        } catch (e) {
-          failed.push({ pid, error: e.message });
-        }
-      }
-      return res.json({ ok: true, action, requested: pids.length, processed, failed });
-    }
-
-    if (action === 'undo') {
-      const shouldReopen = req.body?.reopen !== false;
-      const allProposals = await coreFetch(`/api/docs/${id}/proposals`);
-      const propByPid = new Map((Array.isArray(allProposals) ? allProposals : []).map((p) => [Number(p.pid), p]));
-      // 뒤에서 적용된 항목부터 역순으로 되돌려 같은 문단 내 위치 충돌(STALE) 방지
-      const undoOrder = pids
-        .filter((pid) => propByPid.get(pid)?.status === 'applied')
-        .sort((a, b) => {
-          const va = Number(propByPid.get(a)?.appliedVersion || 0);
-          const vb = Number(propByPid.get(b)?.appliedVersion || 0);
-          return vb !== va ? vb - va : b - a;
-        });
-
-      let processed = 0;
-      const failed = [];
-      for (const pid of undoOrder) {
-        try {
-          await coreFetch(`/api/docs/${id}/proposals/${pid}/undo`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-          });
-          if (shouldReopen) {
-            try {
-              await coreFetch(`/api/docs/${id}/proposals/${pid}/reopen`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({}),
-              });
-            } catch {
-              // 이미 대기 상태인 경우 무시
-            }
-          }
-          processed++;
-        } catch (e) {
-          failed.push({ pid, error: e.message });
-        }
-      }
-      return res.json({ ok: true, action, requested: pids.length, processed, failed });
-    }
-
+    const statusOf = { apply: ['pending'], reject: ['pending'], undo: ['applied'], reopen: null }[action];
+    const reopen = action === 'undo' && req.body?.reopen !== false;
     const allProposals = await coreFetch(`/api/docs/${id}/proposals`);
-    const propByPid = new Map((Array.isArray(allProposals) ? allProposals : []).map((p) => [Number(p.pid), p]));
-    const byRid = new Map();
-    const loosePids = [];
-
-    for (const pid of pids) {
-      const p = propByPid.get(pid);
-      if (!p || p.status !== 'pending') continue;
-      if (p.rid != null) {
-        const rid = Number(p.rid);
-        if (!byRid.has(rid)) byRid.set(rid, []);
-        byRid.get(rid).push(pid);
-      } else {
-        loosePids.push(pid);
-      }
-    }
-
+    const byPid = new Map((Array.isArray(allProposals) ? allProposals : []).map((p) => [Number(p.pid), p]));
+    const targets = pids.filter((pid) => byPid.has(pid) && (!statusOf || statusOf.includes(byPid.get(pid).status)));
     let processed = 0;
-    const failed = [];
+    let failed = [];
+    if (!targets.length) return res.json({ ok: true, action, requested: pids.length, processed, failed });
 
-    for (const [rid, ridPids] of byRid.entries()) {
-      const body = action === 'apply' ? { apply: ridPids } : { reject: ridPids };
-      const out = await coreFetch(`/api/docs/${id}/requests/${rid}/resolve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const list = Array.isArray(out?.[action]) ? out[action] : (Array.isArray(out?.results) ? out.results : null);
-      if (list) {
-        for (const item of list) {
-          if (item && item.ok === false) failed.push(item);
-          else processed++;
+    const post = (apiPath, body = {}) => coreFetch(`/api/docs/${id}/${apiPath}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    try {
+      const out = await post('proposal-batch', { action, pids: targets, reopen });
+      processed = out.done.length;
+      failed = out.failed;
+    } catch (batchErr) {
+      // 연결 오류·시간 초과는 이미 저장됐을 수 있으므로 다시 보내지 않는다. 코어가 거절한 묶음은 전부 취소된 상태라 한 건씩 처리한다
+      if ([502, 503].includes(batchErr.status)) throw batchErr;
+      console.error(`[proposal-batch] ${action} 묶음 처리 실패, 한 건씩 처리합니다: ${batchErr.message}`);
+      const order = action === 'undo'
+        ? [...targets].sort((a, b) => Number(byPid.get(b).appliedVersion || 0) - Number(byPid.get(a).appliedVersion || 0) || b - a)
+        : targets;
+      for (const pid of order) {
+        try {
+          await post(`proposals/${pid}/${action}`);
+          if (reopen) await post(`proposals/${pid}/reopen`).catch(() => {});
+          processed++;
+        } catch (e) {
+          failed.push({ pid, error: e.message });
         }
-      } else {
-        processed += ridPids.length;
-      }
-    }
-
-    for (const pid of loosePids) {
-      try {
-        await coreFetch(`/api/docs/${id}/proposals/${pid}/${action}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-        processed++;
-      } catch (e) {
-        failed.push({ pid, error: e.message });
       }
     }
 
@@ -2196,10 +2156,12 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       && fs.existsSync(session.lastBackupPath)
     );
 
+    let fullPath = '';
     const prepareFull = async () => {
       const resp = await coreFetch(`/api/docs/${docId}/file?kind=${kind}`, { rawResponse: true });
       const inPath = path.join(OUT_DIR, `applied_${docId}_${Date.now()}.hwpx`);
       fs.writeFileSync(inPath, Buffer.from(await resp.arrayBuffer()));
+      fullPath = inPath;
 
       let locatePlan = null;
       if (locate && (locate.text || locate.ref)) {
@@ -2227,6 +2189,9 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       backup: { backupDir: BACKUP_DIR, skipBackup: hasExistingBackup },
       prepareFull,
     });
+
+    // [파일 다시 열기]는 한글이 이 파일을 열어 둘 수 있어 남긴다
+    if (fullPath && mode === 'replace') storage.discard(fullPath);
 
     if (applied.backupPath) {
       session.lastBackupPath = applied.backupPath;
@@ -2333,6 +2298,36 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     }
     const aiProviders = await fetchAiProvidersCatalog(aiSettings);
     res.json({ ok: true, codex: codex.info(), aiSettings, aiProviders });
+  }));
+
+  // Claude·Gemini 의 명령 실행 허용 여부. 실행 중이면 다시 시작해야 적용된다
+  app.post('/api/sidebar/ai-shell', wrap(async (req, res) => {
+    if (typeof req.body?.allow !== 'boolean') return res.status(400).json({ ok: false, error: '허용 여부가 필요합니다.' });
+    const aiSettings = writeAiSettings({ allowShell: req.body.allow });
+    codex.allowShell = aiSettings.allowShell;
+    if (codex.info().running) {
+      await codex.stop();
+      codex.start();
+    }
+    res.json({ ok: true, aiSettings, codex: codex.info() });
+  }));
+
+  // 저장 공간: 사용량과 정리 대상 미리 보기 · 정리
+  app.get('/api/sidebar/storage', wrap(async (req, res) => {
+    res.json({ ok: true, storage: await storage.usage(Number(req.query.days ?? 30)) });
+  }));
+
+  let storageCleaning = false;
+  app.post('/api/sidebar/storage/cleanup', wrap(async (req, res) => {
+    if (typeof req.body?.days !== 'number') return res.status(400).json({ ok: false, error: '정리 기간이 필요합니다.' });
+    if (storageCleaning) return res.status(409).json({ ok: false, error: '이미 정리하고 있습니다.' });
+    storageCleaning = true;
+    try {
+      const removed = await storage.cleanup(req.body.days);
+      res.json({ ok: true, removed, storage: await storage.usage(req.body.days) });
+    } finally {
+      storageCleaning = false;
+    }
   }));
 
   // AI 실행기 워커 제어 (Codex · Claude Code · Gemini Antigravity)
@@ -2459,6 +2454,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
+  storage.sweep();
 
   async function shutdown() {
     coreState.shuttingDown = true;

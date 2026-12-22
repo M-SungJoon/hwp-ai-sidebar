@@ -231,5 +231,6 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
     restore,
     setHwnd(hwnd) { if (st && hwnd) st.target = { ...st.target, hwnd }; },
     get pending() { return st?.pending || null; },
+    get docId() { return st?.docId || null; },
   };
 }

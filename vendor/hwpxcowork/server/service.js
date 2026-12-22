@@ -5825,6 +5825,66 @@ export class Service {
   }
 
   /**
+   * [hwp-ai-sidebar] 고른 제안 여러 개를 한 거래(_tx)로 정한다 — 하나씩 부르면 건마다 문서 전체를 다시 저장해 큰 문서에서 건당 1~3초가 걸린다.
+   * 뜻은 하나씩 누른 것과 같다: apply 는 _orderedApplier 차례, undo 는 적용한 반대 차례(reopen 이면 이어서 대기로), 고르지 않은 제안은 그대로.
+   * 문서를 고치기 전에 난 오류는 그 제안만 실패로 적고, 고친 뒤 난 오류는 던져 거래 전체를 버린다. → { done, failed: [{ pid, code, error }], version }
+   */
+  async proposalBatch(id, { action, pids, reopen = false } = {}, user) {
+    if (!['apply', 'reject', 'undo', 'reopen'].includes(action)) throw new ServiceError('BAD_ARGS', 'action 은 apply·reject·undo·reopen 중 하나입니다');
+    if (!Array.isArray(pids) || !pids.length || pids.length > 1000 || pids.some((x) => !Number.isSafeInteger(x) || x <= 0)) throw new ServiceError('BAD_ARGS', 'pids 는 제안 번호 목록입니다(1~1000개)');
+    const by = this.authorName(user, null);
+    const out = await this._tx(id, async () => {
+      const { doc, meta } = await this._load(id);
+      if (action === 'apply') this._assertDirectApply(user, meta); else this._assertCanEdit(user, meta);
+      const ctx = this._ctx(id, doc, meta, by); const at = nowIso(); const done = new Set(); const failed = new Map();
+      const attempt = (p, fn) => {
+        const sig = docSig(ctx.doc); const st = p.status;
+        try { fn(); return true; } catch (e) {
+          if (!(e instanceof ServiceError || e instanceof EngineError) || p.status !== st || !sameDoc(ctx.doc, sig)) throw e;
+          failed.set(p.pid, { pid: p.pid, code: e.code || 'ERROR', error: e.message }); return false;
+        }
+      };
+      const list = [];
+      for (const pid of new Set(pids)) { const p = meta.proposals.find((x) => x.pid === pid); if (p) list.push(p); else failed.set(pid, { pid, code: 'NO_PROPOSAL', error: `제안이 없습니다: ${pid}` }); }
+      const mark = (members) => { for (const q of members) { done.add(q.pid); this.store.log(meta, by, `proposal.${action}`, `#${q.pid}`); } };
+      if (action === 'apply') {
+        list.sort(MT.applyOrder);
+        const ordered = this._orderedApplier(ctx, list, by);
+        for (const p of list) {
+          if (done.has(p.pid)) continue;
+          if (attempt(p, () => { if (p.formatBundle) mark(this._bundleApplyCore(ctx, p, by)); else ordered.apply(p); }) && !p.formatBundle) mark([p]);
+        }
+      } else if (action === 'undo') {
+        list.sort((a, b) => (Number(b.appliedVersion) || 0) - (Number(a.appliedVersion) || 0) || Number(!!b.formatBundle) - Number(!!a.formatBundle) || String(b.appliedAt || '').localeCompare(String(a.appliedAt || '')) || b.pid - a.pid);
+        for (const p of list) {
+          if (done.has(p.pid)) continue;
+          let members = [p];
+          if (attempt(p, () => { if (p.formatBundle) members = this._bundleUndoCore(ctx, p, by); else this._undoCore(ctx, p, by); })) mark(members);
+        }
+        if (reopen) for (const pid of [...done].sort((a, b) => a - b)) { const p = this._prop(meta, pid); if (p.status === 'undone') this._reopenCore(ctx, p, by, at, { event: false }); }
+      } else {
+        for (const p of list) {
+          if (done.has(p.pid)) continue;
+          let members = [p];
+          if (attempt(p, () => {
+            if (p.formatBundle) members = action === 'reject' ? this._bundleRejectCore(ctx, p, by) : this._bundleReopenCore(ctx, p, by, at);
+            else if (action === 'reject') this._rejectCore(ctx, p, by); else this._reopenCore(ctx, p, by, at);
+          })) mark(members);
+        }
+      }
+      const name = { apply: '적용', reject: '거절', undo: '되돌림', reopen: '다시 열기' }[action];
+      for (const x of failed.values()) { const p = meta.proposals.find((q) => q.pid === x.pid); if (p) p.log.push({ at, by, action: `${action}-failed`, detail: `${x.code}: ${x.error}` }); }
+      const version = await this._finish(ctx, `제안 ${done.size}건 ${name}`);
+      const rids = [...new Set([...done].map((pid) => this._prop(meta, pid).rid).filter((x) => x != null))];
+      return { done: [...done], failed: [...failed.values()], version, changed: [...ctx.changed], v: ctx.madeMilestone?.v ?? null, rids, owners: Object.fromEntries(rids.map((rid) => [rid, meta.requests.find((r) => r.rid === Number(rid))?.by ?? null])) };
+    });
+    if (out.done.length) this.hub.broadcast(id, { type: 'proposal', action: 'batch', pids: out.done, by, version: out.version });
+    if (out.done.length && (action === 'apply' || action === 'undo')) this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, changed: out.changed, by, ...(out.v != null ? { v: out.v } : {}) });
+    for (const rid of out.rids) this.hub.broadcast(id, { type: 'request', action: 'update', rid, by, owner: out.owners[rid], version: out.version });
+    return { done: out.done, failed: out.failed, version: out.version };
+  }
+
+  /**
    * 제안 다시 열기(거절·복구·재검토로 보관된 것 → 대기, 같은 여러 안 중 반영된 안이 있으면 superseded) — 하나씩 [다시 열기]와 [모두 되돌리기]가 함께 쓴다.
    * event: false 면 요청 기록에 차례마다 적지 않는다(모두 되돌리기는 한 줄로 적는다)
    */

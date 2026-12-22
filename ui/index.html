@@ -125,6 +125,12 @@
             </div>
             <div class="inline-confirm hidden" id="codexStopConfirm" role="region" aria-label="실행기 작업 확인"></div>
             <pre class="log-box" id="codexLogBox">로그 없음</pre>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="allowShellCheck" />
+              <span>Claude·Gemini의 명령 실행 허용</span>
+            </label>
+            <div class="hint">꺼 두면 AI가 이 PC에서 명령이나 프로그램을 실행하지 못합니다. 일반적인 문서 검토에는 필요하지 않습니다. Codex는 자체 격리 환경에서만 실행하므로 이 설정과 무관합니다.</div>
+            <div class="inline-confirm hidden" id="allowShellConfirm" role="region" aria-label="명령 실행 허용 확인"></div>
           </div>
 
           <div class="setting-group">
@@ -167,6 +173,23 @@
               <input type="text" id="secDllInput" placeholder="FilePathCheckerModuleExample.dll 전체 경로" />
               <button type="button" class="btn btn-sm btn-secondary" id="registerDllBtn">등록</button>
             </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-title">저장 공간</div>
+            <div class="hint" id="storageHint" role="status">사용량을 확인하는 중...</div>
+            <div class="form-row">
+              <label class="sr-only" for="storageDaysSelect">정리할 자료의 기간</label>
+              <select id="storageDaysSelect">
+                <option value="7">7일 넘게 쓰지 않은 자료</option>
+                <option value="30" selected>30일 넘게 쓰지 않은 자료</option>
+                <option value="90">90일 넘게 쓰지 않은 자료</option>
+                <option value="0">지금 문서만 남기고 모두</option>
+              </select>
+              <button type="button" class="btn btn-sm btn-secondary" id="storageCleanBtn" disabled>정리</button>
+            </div>
+            <div class="hint" id="storagePlanHint"></div>
+            <div class="inline-confirm hidden" id="storageConfirm" role="region" aria-label="저장 공간 정리 확인"></div>
           </div>
 
           <div class="setting-group">
@@ -443,6 +466,7 @@
           <div class="prompt-footer">
             <button type="button" class="btn btn-primary flex-1" id="reviewBtn" disabled>AI 검토 요청</button>
           </div>
+          <div class="inline-confirm hidden" id="transferConfirm" role="region" aria-label="외부 AI 전송 안내"></div>
         </div>
       </section>
 
