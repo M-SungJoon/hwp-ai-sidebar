@@ -6,38 +6,70 @@
 
 ---
 
-## 구성 요소
+## 빠른 설치 및 실행 (일반 사용자 권장)
 
-- **`bin/hwp-bridge.exe`** (`native/HwpBridge.cs`): Windows ROT(`!HwpObject.*`)로 실행 중인 모든 버전의 한글 창에 연결해 문서 스냅샷 추출(`.hwpx` 직접 복사 / `.hwp` 백그라운드 변환 / 미저장 문서 블록 내보내기), 텍스트 위치 점프(`RepeatFind`), 자동 백업 후 선택 반영본 적용을 수행합니다. (Python·.NET SDK 불필요)
-- **`bin/hwp-dock.exe`** (`native/HwpDocker.cs`): Windows 기본 Microsoft Edge 앱 창으로 사이드바를 띄우고 활성 한글 창 옆에 자동 도킹합니다.
-- **`src/gateway.mjs`**: `hwpx-cowork` 코어 서버 + Codex 워커 + 한글 COM 브리지를 하나로 묶는 로컬 게이트웨이(`127.0.0.1:18787`).
-- **`ui/`**: 한글 사이드바 폭(440px)에 맞춘 AI 요청·질문 답변·제안 Diff 검토·선택 반영 UI.
-
----
-
-## 사전 준비
-
-1. **Node.js 22 이상** 설치
-2. **사용할 AI CLI 중 하나 이상 로그인** (별도 API 키 불필요, 사이드바에서 언제든 전환 가능):
+1. 우측 **Releases** 페이지에서 최신 **`HwpAiSidebar-Setup-vX.Y.Z.exe`** 를 내려받아 실행합니다.
+   - 포터블 Node.js 런타임과 필요한 패키지가 함께 설치되므로 **Node.js를 따로 설치할 필요가 없습니다.**
+   - `%LocalAppData%\HwpAiSidebar\app`에 설치되어 **Windows 관리자 권한 없이** 설치·업데이트됩니다.
+   - 사용자 설정·예외 규칙·문서 백업은 `%LocalAppData%\HwpAiSidebar\data`에 분리 저장되므로 업데이트해도 유지됩니다.
+2. 사용할 **AI CLI 중 하나 이상을 본인 계정으로 로그인**합니다 (별도 API 키 불필요, 사이드바에서 언제든 전환 가능):
    - **Codex (ChatGPT 구독)**: `codex login`
    - **Claude (Claude 구독)**: `claude auth login`
    - **Gemini (Antigravity)**: `agy` 실행 후 Google 계정 로그인
-3. **(선택, 권장) 한글 파일접근 보안 모듈 등록**:
-   - 한컴디벨로퍼의 `FilePathCheckerModuleExample.dll`을 사내/개인 PC에 두고 사이드바 우측 상단 `⚙ 설정 → 한글 파일접근 보안 모듈`에서 경로를 한 번 등록하면, 문서 불러오기/적용 시 한글 보안 승인 팝업 없이 바로 동작합니다.
+3. 한컴오피스 한글에서 검토할 문서(`.hwpx` 또는 `.hwp`)를 열고, 시작 메뉴 또는 바탕화면의 **한글 AI 검토 사이드바**를 실행합니다.
+4. *(선택, 권장)* 매번 뜨는 한글 파일접근 보안 팝업을 끄려면 한컴디벨로퍼의 `FilePathCheckerModuleExample.dll`을 사이드바 우측 상단 **`⚙ 설정 → 한글 파일접근 보안 모듈`**에서 한 번 등록하세요.
 
 ---
 
-## 실행 방법
+## 자동 업데이트
 
-1. 한컴오피스 한글에서 검토할 문서(`.hwpx` 또는 `.hwp`)를 엽니다.
-2. **`start-sidebar.bat`**을 더블클릭하거나 터미널에서 실행합니다:
+- 사이드바가 시작되면 GitHub Releases의 최신 버전을 자동으로 확인합니다.
+- 새 버전이 있으면 상단에 **업데이트 알림 배너**가 표시되며, **`[지금 업데이트]`** 를 누르면 설치 파일을 내려받아 설정과 백업을 유지한 채 덮어쓰기 설치 후 자동 재실행됩니다.
+- **`⚙ 설정 → 프로그램 정보 · 업데이트`**에서 언제든 수동 확인, 릴리스 페이지 열기, 백업 폴더 열기가 가능합니다.
+
+---
+
+## 소스에서 직접 실행 (개발자용)
+
+1. **Node.js 22 이상** 설치
+2. 저장소 클론 후 실행:
    ```powershell
+   git clone https://github.com/M-SungJoon/hwp-ai-sidebar.git
+   cd hwp-ai-sidebar
+   .\start-sidebar.bat
+   ```
+   또는:
+   ```powershell
+   npm install
    npm start
    ```
-3. 한글 창 오른쪽에 사이드바가 자동으로 붙습니다.
-   - **[문서 불러오기]** 클릭 → 검토 지시 입력 후 **[Codex 검토 요청]**
-   - 도착한 수정 제안 카드에서 **[한글에서 위치 보기]**, **[반영]**, **[거절]**, **[되돌리기]** 선택
-   - 하단 **[한글 문서에 적용]** 클릭 (적용 전 `data/backups/`에 원본 자동 백업)
+   *(개발 실행 시에는 프로젝트 폴더 내 `data/`를 사용합니다.)*
+
+---
+
+## 새 버전 릴리스 배포 (유지관리자용)
+
+1. `package.json`의 `"version"`을 올리고 변경사항을 커밋·푸시합니다.
+2. 버전 태그를 만들어 푸시합니다:
+   ```powershell
+   git tag v0.2.0
+   git push origin main --tags
+   ```
+3. GitHub Actions(`.github/workflows/release.yml`)가 자동으로 Windows 설치 파일(`HwpAiSidebar-Setup-v0.2.0.exe`), 포터블 ZIP(`HwpAiSidebar-Portable-v0.2.0.zip`), `SHA256SUMS.txt`를 빌드해 **GitHub Releases**에 게시합니다.
+4. 로컬에서 포터블 ZIP만 빠르게 테스트 빌드하려면:
+   ```powershell
+   npm run build:portable
+   ```
+
+---
+
+## 구성 요소
+
+- **`scripts/hwp-bridge-worker.ps1`** (`src/hwp-bridge.mjs`): Windows ROT(`!HwpObject.*`)로 실행 중인 모든 버전의 한글 창에 연결해 문서 스냅샷 추출(`.hwpx` 직접 복사 / `.hwp` 백그라운드 변환 / 미저장 문서 블록 내보내기), 텍스트 위치 점프(`RepeatFind`), 자동 백업 후 선택 반영본 적용을 수행합니다.
+- **`scripts/hwp-dock.ps1`** (`src/launcher.mjs`): Microsoft Edge(또는 Chrome) 앱 창으로 사이드바를 띄우고 활성 한글 창 옆에 자동 도킹합니다.
+- **`src/gateway.mjs`**: `hwpx-cowork` 코어 서버 + AI 실행기 워커 + 한글 COM 브리지 + 업데이트 관리자를 묶는 로컬 게이트웨이(`127.0.0.1:18787`).
+- **`src/updater.mjs` / `src/app-paths.mjs`**: 앱·데이터 경로 분리 및 GitHub Releases 자동 업데이트 확인·무결성 검증·설치 트리거.
+- **`ui/`**: 한글 사이드바 폭(440px)에 맞춘 AI 요청·질문 답변·제안 Diff 검토·선택 반영 UI.
 
 ---
 
@@ -45,5 +77,5 @@
 
 - **실행 권한 일치**: 한글이 일반 권한으로 실행 중이면 사이드바도 일반 권한으로, 관리자 권한이면 관리자 권한으로 실행해야 ROT 연동이 정상 동작합니다.
 - **`.hwp`(구형 바이너리) 문서 반영**:
-  - `본문 교체` 모드는 현재 열린 한글 창 본문에 반영하며, `파일 다시 열기` 모드는 원본 `.hwp`를 보존하고 옆에 `_AI반영_*.hwpx` 파일로 저장해 엽니다.
+  - `본문 교체` 모드는 현재 열린 한글 창 본문에 반영하며(`Ctrl+Z` 가능), `파일 다시 열기` 모드는 원본 `.hwp`를 보존하고 옆에 `_AI반영_*.hwpx` 파일로 저장해 엽니다.
 - **내부/개인 업무용**: 한컴오피스 COM 오토메이션을 사용하므로 외부 상용 재배포 시 한컴 라이선스 확인이 필요합니다.

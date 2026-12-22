@@ -2,6 +2,10 @@
   "name": "hwp-ai-sidebar",
   "version": "0.1.0",
   "description": "한컴오피스 한글용 도킹 AI 검토·선택 반영 사이드바 (hwpx-cowork 코어 기반)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/M-SungJoon/hwp-ai-sidebar"
+  },
   "type": "module",
   "private": true,
   "engines": {
@@ -9,6 +13,8 @@
   },
   "scripts": {
     "build:native": "powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1",
+    "build:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -SkipInstaller -UseSystemNodeExe",
+    "build:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1",
     "start": "node src/launcher.mjs",
     "server": "node src/gateway.mjs",
     "test:bridge": "powershell -NoProfile -STA -ExecutionPolicy Bypass -File scripts/hwp-bridge-worker.ps1 status"

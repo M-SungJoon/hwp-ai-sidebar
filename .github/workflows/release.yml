@@ -1,0 +1,85 @@
+name: Build and Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '릴리스 버전 (비워두면 package.json 버전 사용, 예: 0.2.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup 6 installation failed"
+          }
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = "${{ inputs.version }}".Trim()
+          if (-not $ver -and "${{ github.ref_type }}" -eq "tag") {
+            $ver = "${{ github.ref_name }}".TrimStart('v', 'V')
+          }
+          if (-not $ver) {
+            $ver = [string]$pkg.version
+          }
+          $tag = "v$ver"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Release version: $ver (tag: $tag)"
+
+      - name: Run syntax verification
+        shell: pwsh
+        run: |
+          node --check src/app-paths.mjs
+          node --check src/updater.mjs
+          node --check src/gateway.mjs
+          node --check src/launcher.mjs
+          node --check src/codex-manager.mjs
+          node --check src/hwp-bridge.mjs
+
+      - name: Build Setup.exe and Portable ZIP
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 `
+            -Version "${{ steps.meta.outputs.version }}" `
+            -GithubRepo "${{ github.repository }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "한글 AI 검토 사이드바 ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            dist/HwpAiSidebar-Setup-v*.exe
+            dist/HwpAiSidebar-Portable-v*.zip
+            dist/SHA256SUMS.txt

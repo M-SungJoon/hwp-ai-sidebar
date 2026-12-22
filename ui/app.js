@@ -206,6 +206,9 @@ const state = {
   lastSubmittedInstruction: '',
   settingsHydrated: false,
   requestStartMap: new Map(), // rid -> ms timestamp
+  app: null,
+  update: null,
+  dismissedUpdateVersion: '',
 };
 
 const PREFS_KEY = 'hwp_ai_sidebar_prefs_v1';
@@ -2561,6 +2564,8 @@ async function pollState({ background = false } = {}) {
     if (s.aiSettings) state.aiSettings = s.aiSettings;
     state.core = s.core || null;
     state.dock = s.dock;
+    if (s.app) state.app = s.app;
+    if (s.update) state.update = s.update;
     if (Array.isArray(s.exceptions)) state.exceptions = s.exceptions;
 
     if (state.session?.docId) {
@@ -2583,6 +2588,7 @@ async function pollState({ background = false } = {}) {
     }
     state.pollFailCount = 0;
     renderHeader();
+    renderUpdateUI();
     renderActiveRequest();
     renderExceptionsDrawer();
     if (!state.editingProposal) {
@@ -4687,6 +4693,197 @@ $('registerDllBtn').addEventListener('click', async () => {
   } finally {
     btn.disabled = false;
     btn.textContent = '등록';
+  }
+});
+
+let updateProgressTimer = null;
+
+function renderUpdateUI() {
+  const app = state.app;
+  const upd = state.update;
+  const versionBadge = $('appVersionBadge');
+  const statusHint = $('updateStatusHint');
+  const checkBtn = $('checkUpdateBtn');
+  const installSettingsBtn = $('installUpdateSettingsBtn');
+  const openReleaseBtn = $('openReleaseBtn');
+  const banner = $('updateBanner');
+  const bannerTitle = $('updateBannerTitle');
+  const bannerDesc = $('updateBannerDesc');
+  const bannerInstallBtn = $('installUpdateBannerBtn');
+  if (!versionBadge || !statusHint || !banner) return;
+
+  const ver = app?.version || upd?.currentVersion || '0.1.0';
+  const modeLabel = app?.installed ? '설치형' : '포터블';
+  versionBadge.textContent = `v${ver} · ${modeLabel}`;
+
+  const isBusy = upd?.status === 'checking' || upd?.status === 'downloading' || upd?.status === 'installing';
+  if (checkBtn) {
+    checkBtn.disabled = isBusy || !upd?.configured;
+    checkBtn.textContent = upd?.status === 'checking' ? '확인 중...' : '업데이트 확인';
+  }
+  if (openReleaseBtn) {
+    openReleaseBtn.classList.toggle('hidden', !upd?.configured || !upd?.releaseUrl);
+  }
+
+  let hintText = '';
+  if (!upd || !upd.configured) {
+    hintText = 'GitHub 저장소가 연결되면 새 버전 업데이트를 자동으로 확인합니다.';
+  } else if (upd.status === 'checking') {
+    hintText = 'GitHub Releases에서 최신 버전을 확인하고 있습니다...';
+  } else if (upd.status === 'downloading') {
+    const pct = upd.progress?.percent;
+    hintText = pct != null
+      ? `v${upd.latestVersion} 설치 파일을 다운로드하고 있습니다... (${pct}%)`
+      : `v${upd.latestVersion} 설치 파일을 다운로드하고 있습니다...`;
+  } else if (upd.status === 'installing') {
+    hintText = upd.installed
+      ? `v${upd.latestVersion} 설치를 시작했습니다. 잠시 후 새 버전으로 자동 재실행됩니다.`
+      : `v${upd.latestVersion} 설치 마법사를 실행했습니다. 화면 안내에 따라 설치해 주세요.`;
+  } else if (upd.hasUpdate) {
+    hintText = `새 버전 v${upd.latestVersion}을(를) 사용할 수 있습니다. (현재 v${ver})`;
+  } else if (upd.status === 'error') {
+    hintText = `업데이트 확인 실패: ${upd.error || '네트워크 상태를 확인해 주세요.'}`;
+  } else if (upd.checkedAt) {
+    hintText = `최신 버전(v${ver})을 사용 중입니다.`;
+  } else {
+    hintText = `현재 v${ver} · 업데이트 확인을 눌러 새 버전을 조회할 수 있습니다.`;
+  }
+  statusHint.textContent = hintText;
+
+  const canInstall = Boolean(upd?.hasUpdate && upd?.installerAsset?.downloadUrl);
+  if (installSettingsBtn) {
+    installSettingsBtn.classList.toggle('hidden', !upd?.hasUpdate);
+    installSettingsBtn.disabled = upd?.status === 'downloading' || upd?.status === 'installing';
+    installSettingsBtn.textContent = upd?.status === 'downloading'
+      ? (upd.progress?.percent != null ? `받는 중 ${upd.progress.percent}%` : '다운로드 중...')
+      : (upd?.status === 'installing' ? '설치 중...' : (canInstall ? `v${upd.latestVersion} 업데이트` : '릴리스 페이지 열기'));
+  }
+
+  const showBanner = Boolean(
+    upd?.configured
+    && upd?.hasUpdate
+    && state.dismissedUpdateVersion !== upd.latestVersion
+  );
+  banner.classList.toggle('hidden', !showBanner);
+  if (showBanner) {
+    bannerTitle.textContent = `새 버전 v${upd.latestVersion} 업데이트 가능`;
+    if (upd.status === 'downloading') {
+      const pct = upd.progress?.percent;
+      bannerDesc.textContent = pct != null
+        ? `설치 파일을 다운로드하고 있습니다... (${pct}%)`
+        : '설치 파일을 다운로드하고 있습니다...';
+    } else if (upd.status === 'installing') {
+      bannerDesc.textContent = upd.installed
+        ? '업데이트를 설치하고 잠시 후 자동으로 다시 실행됩니다.'
+        : '설치 마법사를 실행했습니다. 안내에 따라 진행해 주세요.';
+    } else if (upd.error) {
+      bannerDesc.textContent = upd.error;
+    } else {
+      const firstLine = (upd.notes || '').split('\n').map((s) => s.replace(/^[-*#>\s]+/, '').trim()).find(Boolean);
+      bannerDesc.textContent = firstLine || '클릭 한 번으로 설정·백업을 유지한 채 최신 버전으로 업데이트합니다.';
+    }
+    if (bannerInstallBtn) {
+      bannerInstallBtn.disabled = upd.status === 'downloading' || upd.status === 'installing';
+      bannerInstallBtn.textContent = upd.status === 'downloading'
+        ? (upd.progress?.percent != null ? `${upd.progress.percent}%` : '받는 중...')
+        : (upd.status === 'installing' ? '설치 중...' : (canInstall ? '지금 업데이트' : '릴리스 보기'));
+    }
+  }
+}
+
+async function handleCheckUpdate() {
+  try {
+    state.update = { ...(state.update || {}), status: 'checking', error: null };
+    renderUpdateUI();
+    const res = await api('/api/sidebar/update/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    state.update = res.update;
+    if (res.update?.hasUpdate) {
+      state.dismissedUpdateVersion = '';
+      showAlert(`새 버전 v${res.update.latestVersion}을(를) 찾았습니다.`, 'success');
+    } else if (res.update?.status === 'error') {
+      showAlert(res.update.error || '업데이트 확인에 실패했습니다.', 'error');
+    } else {
+      showAlert('현재 최신 버전을 사용 중입니다.', 'success');
+    }
+    renderUpdateUI();
+  } catch (e) {
+    showAlert(e.message, 'error');
+    renderUpdateUI();
+  }
+}
+
+async function handleOpenRelease() {
+  try {
+    await api('/api/sidebar/update/open-release', { method: 'POST' });
+  } catch (e) {
+    showAlert(e.message, 'error');
+  }
+}
+
+async function handleInstallUpdate() {
+  const upd = state.update;
+  if (!upd?.hasUpdate) return;
+  if (!upd?.installerAsset?.downloadUrl) {
+    return handleOpenRelease();
+  }
+  clearInterval(updateProgressTimer);
+  updateProgressTimer = setInterval(async () => {
+    try {
+      const st = await api('/api/sidebar/update/status');
+      if (st?.update) {
+        state.update = st.update;
+        renderUpdateUI();
+      }
+    } catch {}
+  }, 450);
+
+  try {
+    state.update = { ...upd, status: 'downloading', error: null, progress: { downloadedBytes: 0, totalBytes: upd.installerAsset.size || 0, percent: 0 } };
+    renderUpdateUI();
+    const res = await api('/api/sidebar/update/install', { method: 'POST' });
+    if (res?.update) state.update = res.update;
+    renderUpdateUI();
+    if (res?.silent) {
+      showAlert('업데이트 설치를 시작했습니다. 잠시 후 자동으로 다시 열립니다.', 'success');
+    } else {
+      showAlert('설치 마법사를 실행했습니다. 화면 안내에 따라 설치해 주세요.', 'success');
+    }
+  } catch (e) {
+    showAlert(e.message, 'error');
+    try {
+      const st = await api('/api/sidebar/update/status');
+      if (st?.update) state.update = st.update;
+    } catch {}
+    renderUpdateUI();
+  } finally {
+    clearInterval(updateProgressTimer);
+    updateProgressTimer = null;
+  }
+}
+
+$('checkUpdateBtn')?.addEventListener('click', handleCheckUpdate);
+$('installUpdateSettingsBtn')?.addEventListener('click', handleInstallUpdate);
+$('installUpdateBannerBtn')?.addEventListener('click', handleInstallUpdate);
+$('openReleaseBtn')?.addEventListener('click', handleOpenRelease);
+$('dismissUpdateBannerBtn')?.addEventListener('click', () => {
+  if (state.update?.latestVersion) {
+    state.dismissedUpdateVersion = state.update.latestVersion;
+  }
+  $('updateBanner')?.classList.add('hidden');
+});
+$('openBackupDirBtn')?.addEventListener('click', async () => {
+  try {
+    await api('/api/sidebar/open-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'backups' }),
+    });
+  } catch (e) {
+    showAlert(e.message, 'error');
   }
 });
 

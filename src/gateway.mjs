@@ -22,29 +22,39 @@ import {
   getProviderMeta,
   sanitizeEffort,
 } from './codex-manager.mjs';
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CORE_ROOT = path.join(ROOT, 'vendor', 'hwpxcowork');
-const DATA_DIR = path.join(ROOT, 'data');
-const COWORK_DATA_DIR = path.join(DATA_DIR, 'cowork');
-const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
-const OUT_DIR = path.join(DATA_DIR, 'out');
-const BACKUP_DIR = path.join(DATA_DIR, 'backups');
-const CONFIG_PATH = path.join(DATA_DIR, 'cowork-config.json');
-const DOCK_STATE_PATH = path.join(DATA_DIR, 'dock-state.json');
-const EXCEPTIONS_PATH = path.join(DATA_DIR, 'review-exceptions.json');
-const AI_SETTINGS_PATH = path.join(DATA_DIR, 'ai-worker-settings.json');
+import {
+  ROOT,
+  CORE_ROOT,
+  APP_VERSION,
+  GITHUB_REPO,
+  IS_INSTALLED,
+  DATA_DIR,
+  COWORK_DATA_DIR,
+  SNAPSHOT_DIR,
+  OUT_DIR,
+  BACKUP_DIR,
+  CONFIG_PATH,
+  DOCK_STATE_PATH,
+  EXCEPTIONS_PATH,
+  AI_SETTINGS_PATH,
+  ensureDataDirs,
+} from './app-paths.mjs';
+import { UpdateManager, cleanupOldUpdateFiles } from './updater.mjs';
 
 const SIDEBAR_PORT = Number(process.env.SIDEBAR_PORT || 18787);
 
-for (const d of [DATA_DIR, COWORK_DATA_DIR, SNAPSHOT_DIR, OUT_DIR, BACKUP_DIR]) {
-  fs.mkdirSync(d, { recursive: true });
-}
+ensureDataDirs();
 
 function ensureConfig() {
   if (fs.existsSync(CONFIG_PATH)) {
     const existing = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
-    if (existing?.users?.[0]?.token) return existing;
+    if (existing?.users?.[0]?.token) {
+      if (existing.dataDir !== COWORK_DATA_DIR) {
+        existing.dataDir = COWORK_DATA_DIR;
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify(existing, null, 2), 'utf-8');
+      }
+      return existing;
+    }
   }
   const token = 'hwp_local_' + crypto.randomBytes(18).toString('hex');
   const cfg = {
@@ -780,11 +790,20 @@ function formatNestedAttachmentName(relPath, fallbackName) {
   return `[${subDir}] ${fallbackName}`;
 }
 
-export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT } = {}) {
+export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT, onRequestShutdown = null } = {}) {
+  ensureDataDirs();
+  cleanupOldUpdateFiles();
   const cfg = ensureConfig();
   const token = cfg.users[0].token;
   // 시작 시점에는 아직 연결된 한글 문서가 없으므로 별도 창 모드로 초기화
   writeDockState({ targetHwnd: 0, targetDocName: '' });
+
+  const updater = new UpdateManager();
+  if (GITHUB_REPO && process.env.HWP_SIDEBAR_DISABLE_UPDATE_CHECK !== '1') {
+    setTimeout(() => {
+      updater.check().catch(() => {});
+    }, 2500).unref();
+  }
 
   const coreState = {
     child: null,
@@ -1023,6 +1042,14 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
       exceptions: readExceptions(),
       dock: readDockState(),
       mcpUrl: getMcpUrl(),
+      app: {
+        version: APP_VERSION,
+        repo: GITHUB_REPO,
+        installed: IS_INSTALLED,
+        dataDir: DATA_DIR,
+        backupDir: BACKUP_DIR,
+      },
+      update: updater.getState(),
     });
   }));
 
@@ -1981,6 +2008,74 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     if (side === 'left' || side === 'right') patch.side = side;
     if (Number.isFinite(Number(width))) patch.width = Math.max(340, Math.min(720, Math.trunc(Number(width))));
     res.json({ ok: true, dock: writeDockState(patch) });
+  });
+
+  // 업데이트 확인 · 자동 다운로드 및 설치 (GitHub Releases)
+  app.get('/api/sidebar/update/status', (req, res) => {
+    res.json({ ok: true, update: updater.getState() });
+  });
+
+  app.post('/api/sidebar/update/check', wrap(async (req, res) => {
+    const force = req.body?.force !== false;
+    const update = await updater.check({ force });
+    res.json({ ok: true, update });
+  }));
+
+  app.post('/api/sidebar/update/install', wrap(async (req, res) => {
+    const result = await updater.downloadAndInstall({
+      onBeforeInstall: () => {
+        if (typeof onRequestShutdown === 'function') {
+          onRequestShutdown();
+        } else {
+          setTimeout(() => { shutdown().finally(() => process.exit(0)); }, 600);
+        }
+      },
+    });
+    res.json(result);
+  }));
+
+  app.post('/api/sidebar/update/open-release', (req, res) => {
+    const url = updater.getState().releaseUrl;
+    if (!url || !/^https:\/\/github\.com\//i.test(url)) {
+      return res.status(400).json({ ok: false, error: '열 수 있는 GitHub 릴리스 주소가 없습니다.' });
+    }
+    try {
+      const child = spawn('cmd.exe', ['/c', 'start', '', url], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      res.json({ ok: true, url });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: `브라우저 열기 실패: ${e.message}` });
+    }
+  });
+
+  // 백업/데이터 폴더 탐색기로 열기
+  app.post('/api/sidebar/open-folder', (req, res) => {
+    const target = req.body?.target === 'data' ? DATA_DIR : BACKUP_DIR;
+    try {
+      fs.mkdirSync(target, { recursive: true });
+      const child = spawn('explorer.exe', [target], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      res.json({ ok: true, path: target });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: `폴더 열기 실패: ${e.message}` });
+    }
+  });
+
+  // 설치 프로그램(업데이트 덮어쓰기)용 정상 종료 엔드포인트 (로컬호스트 전용)
+  app.post('/api/sidebar/shutdown', (req, res) => {
+    res.json({ ok: true, message: '정상 종료를 시작합니다.' });
+    if (typeof onRequestShutdown === 'function') {
+      onRequestShutdown();
+    } else {
+      setTimeout(() => { shutdown().finally(() => process.exit(0)); }, 200);
+    }
   });
 
   const server = http.createServer(app);

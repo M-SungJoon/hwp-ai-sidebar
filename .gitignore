@@ -6,15 +6,13 @@ data/
 logs/
 vendor/hwpxcowork/logs/
 
-# Built native binaries
+# Built native binaries & release outputs
 bin/*.exe
+dist/
+.installed
 
 # Local tooling / OS files
-.impeccable/config.local.json
-.impeccable/hook.cache.json
-.impeccable/live/sessions/
-.impeccable/live/roots.json
-.impeccable/live/inject-journal.json
+.impeccable/
 .DS_Store
 Thumbs.db
 *.log

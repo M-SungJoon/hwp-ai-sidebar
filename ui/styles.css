@@ -349,6 +349,29 @@ code {
   color: var(--danger-ink);
 }
 
+.banner-info {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--primary-ink);
+}
+
+.app-version-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.update-btn-row {
+  flex-wrap: wrap;
+}
+
 .banner-body {
   min-width: 0;
   flex: 1;
