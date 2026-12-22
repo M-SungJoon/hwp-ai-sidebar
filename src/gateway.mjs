@@ -14,7 +14,14 @@ import {
   registerSecurityModule,
   stopHwpBridge,
 } from './hwp-bridge.mjs';
-import { CodexWorkerManager } from './codex-manager.mjs';
+import {
+  CodexWorkerManager,
+  AI_PROVIDERS,
+  AI_PROVIDER_ORDER,
+  normalizeProvider,
+  getProviderMeta,
+  sanitizeEffort,
+} from './codex-manager.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CORE_ROOT = path.join(ROOT, 'vendor', 'hwpxcowork');
@@ -26,6 +33,7 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const CONFIG_PATH = path.join(DATA_DIR, 'cowork-config.json');
 const DOCK_STATE_PATH = path.join(DATA_DIR, 'dock-state.json');
 const EXCEPTIONS_PATH = path.join(DATA_DIR, 'review-exceptions.json');
+const AI_SETTINGS_PATH = path.join(DATA_DIR, 'ai-worker-settings.json');
 
 const SIDEBAR_PORT = Number(process.env.SIDEBAR_PORT || 18787);
 
@@ -93,6 +101,108 @@ function writeExceptions(list) {
   const clean = Array.isArray(list) ? list : [];
   fs.writeFileSync(EXCEPTIONS_PATH, JSON.stringify(clean, null, 2), 'utf-8');
   return clean;
+}
+
+function defaultAiSettings() {
+  const profiles = {};
+  for (const id of AI_PROVIDER_ORDER) {
+    profiles[id] = { model: '', effort: AI_PROVIDERS[id].defaultEffort };
+  }
+  return { provider: 'codex', profiles };
+}
+
+function normalizeAiSettings(raw) {
+  const base = defaultAiSettings();
+  if (!raw || typeof raw !== 'object') return base;
+  const provider = normalizeProvider(raw.provider);
+  const profiles = { ...base.profiles };
+  const rawProfiles = raw.profiles && typeof raw.profiles === 'object' ? raw.profiles : {};
+  for (const id of AI_PROVIDER_ORDER) {
+    const p = rawProfiles[id];
+    if (p && typeof p === 'object') {
+      profiles[id] = {
+        model: String(p.model ?? '').trim(),
+        effort: sanitizeEffort(id, p.effort, { allowEmpty: true }),
+      };
+    }
+  }
+  return { provider, profiles };
+}
+
+function readAiSettings() {
+  if (!fs.existsSync(AI_SETTINGS_PATH)) {
+    const defaults = defaultAiSettings();
+    try { fs.writeFileSync(AI_SETTINGS_PATH, JSON.stringify(defaults, null, 2), 'utf-8'); } catch {}
+    return defaults;
+  }
+  try {
+    return normalizeAiSettings(JSON.parse(fs.readFileSync(AI_SETTINGS_PATH, 'utf-8')));
+  } catch {
+    return defaultAiSettings();
+  }
+}
+
+function writeAiSettings({ provider, model, effort } = {}) {
+  const cur = readAiSettings();
+  const nextProvider = provider !== undefined ? normalizeProvider(provider) : cur.provider;
+  const profiles = { ...cur.profiles };
+  const prevProfile = profiles[nextProvider] || { model: '', effort: getProviderMeta(nextProvider).defaultEffort };
+  if (model !== undefined || effort !== undefined) {
+    profiles[nextProvider] = {
+      model: model !== undefined ? String(model ?? '').trim() : prevProfile.model,
+      effort: effort !== undefined ? sanitizeEffort(nextProvider, effort, { allowEmpty: true }) : prevProfile.effort,
+    };
+  }
+  const next = { provider: nextProvider, profiles };
+  fs.writeFileSync(AI_SETTINGS_PATH, JSON.stringify(next, null, 2), 'utf-8');
+  return next;
+}
+
+const FOCUS_CATEGORY_SPECS = {
+  numbers: {
+    label: '수치·표 계산',
+    include: '본문과 표에 나오는 숫자, 합계·평균·증감·거리감쇠식 등 계산값, 날짜·시간, 기준 초과 여부의 오류와 상호 불일치',
+    exclude: '수치·계산값·날짜·시간 변경 제안 금지',
+  },
+  sentence: {
+    label: '문장·논리',
+    include: '문장 흐름, 논리적 모순, 중복·불명확한 서술, 공문서 격식·어조 개선 및 누락된 핵심 설명 보완',
+    exclude: '문체 다듬기, 어순·어조 변경, 불필요한 문장 재작성 금지',
+  },
+  word: {
+    label: '용어·오탈자',
+    include: '명백한 오탈자, 잘못된 단어·조사, 전문 용어·고유명사의 오류 교정',
+    exclude: '단순 오탈자·조사 수정이나 단어·용어 표기 통일 제안 금지',
+  },
+  symbol: {
+    label: '기호·단위',
+    include: '물결표(～/∼/~)·가운뎃점(·)·하이픈·구두점 및 물리/계측 단위 표기(㏈/μ㎩, ㎧, ㎐ 등)의 일관성 통일',
+    exclude: '물결표·가운뎃점·구두점·단위 기호(㏈/μ㎩, ㎧ 등) 표기 통일 제안 금지',
+  },
+  spacing: {
+    label: '띄어쓰기·문법',
+    include: '띄어쓰기, 불필요한 공백·특수 공백(고정폭·전각 공백) 정리 및 기본 맞춤법 교정',
+    exclude: '띄어쓰기, 공백·특수 공백 정리 및 단순 맞춤법 교정 제안 금지',
+  },
+};
+const ALL_FOCUS_CATEGORY_IDS = Object.keys(FOCUS_CATEGORY_SPECS);
+
+export function buildFocusScopePromptBlock(focusCategories) {
+  if (!Array.isArray(focusCategories) || !focusCategories.length) return '';
+  const selected = new Set(focusCategories.map((x) => String(x || '').trim()).filter((id) => Boolean(FOCUS_CATEGORY_SPECS[id])));
+  if (!selected.size || selected.size === ALL_FOCUS_CATEGORY_IDS.length) return '';
+
+  const includeLines = ALL_FOCUS_CATEGORY_IDS
+    .filter((id) => selected.has(id))
+    .map((id) => `- ${FOCUS_CATEGORY_SPECS[id].label}: ${FOCUS_CATEGORY_SPECS[id].include}`);
+  const excludeLines = ALL_FOCUS_CATEGORY_IDS
+    .filter((id) => !selected.has(id))
+    .map((id) => `- ${FOCUS_CATEGORY_SPECS[id].label}: ${FOCUS_CATEGORY_SPECS[id].exclude}`);
+
+  return '\n\n[검토 범위 제한 — 선택한 포함 항목만 수정 제안하고, 제외 항목은 절대 수정 제안하지 마세요]\n'
+    + '■ 포함(검토 대상):\n' + includeLines.join('\n')
+    + '\n■ 제외(수정 제안 금지):\n' + excludeLines.join('\n')
+    + '\n※ 제외 항목에 해당하는 사소한 표기·띄어쓰기·기호·오탈자·문체 수정은 제안 목록에 넣지 말고, 오직 선택한 포함 항목에 해당하는 실질적 사항만 제안하세요.';
 }
 
 function formatExceptionsPromptBlock(rules) {
@@ -719,7 +829,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
         codex.mcpUrl = getMcpUrl();
         if (wasRunning) {
           await codex.stop().catch(() => {});
-          codex.start({ model: codex.model, effort: codex.effort });
+          codex.start({ provider: codex.provider, model: codex.model, effort: codex.effort });
         }
       }
     }
@@ -739,9 +849,21 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
 
   await bootCore({ isRestart: false });
 
-  codex = new CodexWorkerManager({ mcpUrl: getMcpUrl(), token });
+  const initialAi = readAiSettings();
+  const initialProfile = initialAi.profiles[initialAi.provider] || { model: '', effort: 'medium' };
+  codex = new CodexWorkerManager({
+    mcpUrl: getMcpUrl(),
+    token,
+    provider: initialAi.provider,
+    model: initialProfile.model,
+    effort: initialProfile.effort,
+  });
   if (autoStartCodex) {
-    codex.start({ effort: 'medium' });
+    codex.start({
+      provider: initialAi.provider,
+      model: initialProfile.model,
+      effort: initialProfile.effort,
+    });
   }
 
   // 현재 한글 창과 매핑된 hwpxcowork 문서 세션 상태
@@ -848,6 +970,33 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     res.json({ ok: true, port, corePort: coreState.port, coreAlive: coreState.alive, mcpUrl: getMcpUrl() });
   });
 
+  async function fetchAiProvidersCatalog() {
+    let coreKinds = null;
+    try {
+      const view = await coreFetch('/api/me/ai-run');
+      if (Array.isArray(view?.kinds)) {
+        coreKinds = new Map(view.kinds.map((k) => [k.id, k]));
+      }
+    } catch {
+      coreKinds = null;
+    }
+    return AI_PROVIDER_ORDER.map((id) => {
+      const meta = AI_PROVIDERS[id];
+      const coreKind = coreKinds?.get(id);
+      const liveModels = Array.isArray(coreKind?.models) && coreKind.models.length ? coreKind.models : null;
+      return {
+        id: meta.id,
+        label: meta.label,
+        shortLabel: meta.shortLabel,
+        loginHint: meta.loginHint,
+        efforts: Array.isArray(coreKind?.efforts) && coreKind.efforts.length ? coreKind.efforts : [...meta.efforts],
+        defaultEffort: meta.defaultEffort,
+        models: liveModels || (Array.isArray(meta.defaultModels) ? meta.defaultModels : []),
+        modelsFrom: liveModels ? (coreKind?.modelsFrom || 'live') : 'default',
+      };
+    });
+  }
+
   app.get('/api/sidebar/state', wrap(async (req, res) => {
     let hwp = null;
     let hwpError = null;
@@ -856,12 +1005,15 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     } catch (e) {
       hwpError = e.message;
     }
+    const aiProviders = await fetchAiProvidersCatalog();
     res.json({
       ok: true,
       hwp,
       hwpError,
       session,
       codex: codex.info(),
+      aiProviders,
+      aiSettings: readAiSettings(),
       core: {
         alive: coreState.alive,
         port: coreState.port,
@@ -948,16 +1100,33 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
   app.post('/api/sidebar/docs/:id/review', wrap(async (req, res) => {
     const {
       instruction,
+      provider = '',
       model = '',
       effort = '',
       target = null,
       selectedText = '',
       attachments = [],
       preserveStructure = false,
+      focusCategories = [],
     } = req.body || {};
     const cleanInstruction = String(instruction || '').trim();
     if (!cleanInstruction) {
       return res.status(400).json({ ok: false, error: '검토 지시 내용을 입력해 주세요.' });
+    }
+    const activeProvider = normalizeProvider(provider || codex.provider);
+    const cleanModel = String(model || '').trim();
+    let cleanEffort = sanitizeEffort(activeProvider, effort, { allowEmpty: true });
+
+    // 모델별 허용 추론 강도(예: Antigravity 슬러그 고정 강도)와 충돌하지 않도록 자동 보정
+    if (cleanModel && cleanEffort) {
+      const providers = await fetchAiProvidersCatalog();
+      const pInfo = providers.find((p) => p.id === activeProvider);
+      const mInfo = pInfo?.models?.find((m) => m.id === cleanModel);
+      if (Array.isArray(mInfo?.efforts) && mInfo.efforts.length && !mInfo.efforts.includes(cleanEffort)) {
+        cleanEffort = mInfo.defaultEffort && mInfo.efforts.includes(mInfo.defaultEffort)
+          ? mInfo.defaultEffort
+          : mInfo.efforts[0];
+      }
     }
     const cleanSelected = cleanSelText(selectedText).trim();
     const hasExplicitTarget = Boolean(target && target.ref);
@@ -972,6 +1141,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
         + '- 자료에서 계산·추론·확인이 가능한 내용을 불필요하게 "확인 필요"로 넘기거나 질문(ask)으로 멈추지 마세요. 참고 자료 어디에도 근거가 없고 계산으로도 도출할 수 없는 값에 한해서만 메모 또는 질문으로 확인을 요청하세요.'
       : '';
 
+    const focusBlock = buildFocusScopePromptBlock(focusCategories);
     const exceptionsBlock = formatExceptionsPromptBlock(readExceptions());
 
     const buildBody = (useTarget) => {
@@ -987,7 +1157,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
       const baseInstruction = !useTarget && cleanSelected
         ? `[검토 대상 선택 영역]\n"""\n${cleanSelected}\n"""\n\n위 선택 영역에 대해서만 다음 지시를 수행해 주세요:\n${cleanInstruction}`
         : cleanInstruction;
-      const finalInstruction = `${baseInstruction}${structureRule}${exceptionsBlock}`;
+      const finalInstruction = `${baseInstruction}${focusBlock}${structureRule}${exceptionsBlock}`;
 
       const body = {
         kind: 'instruct',
@@ -997,13 +1167,12 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
         options: { count: 1 },
         ...(cleanAids.length ? { attachments: cleanAids } : {}),
       };
-      if (model || effort) {
-        body.options.runSettings = {
-          kind: 'codex',
-          ...(model ? { model } : {}),
-          ...(effort ? { effort } : {}),
-        };
-      }
+      body.options.runSettings = {
+        kind: activeProvider,
+        ...(cleanModel ? { model: cleanModel } : {}),
+        ...(cleanEffort ? { effort: cleanEffort } : {}),
+        ...(!cleanModel && !cleanEffort ? { pin: true } : {}),
+      };
       return body;
     };
 
@@ -1426,12 +1595,12 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     res.json({ ok: true, result: out });
   }));
 
-  // 선택 제안 묶음 일괄 반영 / 거절 / 다시 열기 (같은 요청은 단일 트랜잭션으로 처리해 대용량 문서도 빠르게 반영)
+  // 선택 제안 묶음 일괄 반영 / 거절 / 되돌리기 / 다시 열기 (같은 요청은 단일 트랜잭션으로 처리해 대용량 문서도 빠르게 반영)
   app.post('/api/sidebar/docs/:id/proposals/batch', wrap(async (req, res) => {
     const id = req.params.id;
     const action = req.body?.action;
-    if (action !== 'apply' && action !== 'reject' && action !== 'reopen') {
-      return res.status(400).json({ ok: false, error: '일괄 처리는 apply, reject, reopen만 지원합니다.' });
+    if (!['apply', 'reject', 'undo', 'reopen'].includes(action)) {
+      return res.status(400).json({ ok: false, error: '일괄 처리는 apply, reject, undo, reopen만 지원합니다.' });
     }
     const rawPids = Array.isArray(req.body?.pids) ? req.body.pids : [];
     const pids = [...new Set(rawPids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))];
@@ -1449,6 +1618,47 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({}),
           });
+          processed++;
+        } catch (e) {
+          failed.push({ pid, error: e.message });
+        }
+      }
+      return res.json({ ok: true, action, requested: pids.length, processed, failed });
+    }
+
+    if (action === 'undo') {
+      const shouldReopen = req.body?.reopen !== false;
+      const allProposals = await coreFetch(`/api/docs/${id}/proposals`);
+      const propByPid = new Map((Array.isArray(allProposals) ? allProposals : []).map((p) => [Number(p.pid), p]));
+      // 뒤에서 적용된 항목부터 역순으로 되돌려 같은 문단 내 위치 충돌(STALE) 방지
+      const undoOrder = pids
+        .filter((pid) => propByPid.get(pid)?.status === 'applied')
+        .sort((a, b) => {
+          const va = Number(propByPid.get(a)?.appliedVersion || 0);
+          const vb = Number(propByPid.get(b)?.appliedVersion || 0);
+          return vb !== va ? vb - va : b - a;
+        });
+
+      let processed = 0;
+      const failed = [];
+      for (const pid of undoOrder) {
+        try {
+          await coreFetch(`/api/docs/${id}/proposals/${pid}/undo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          if (shouldReopen) {
+            try {
+              await coreFetch(`/api/docs/${id}/proposals/${pid}/reopen`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+              });
+            } catch {
+              // 이미 대기 상태인 경우 무시
+            }
+          }
           processed++;
         } catch (e) {
           failed.push({ pid, error: e.message });
@@ -1692,21 +1902,71 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT 
     res.json(result);
   }));
 
-  // Codex 워커 제어
+  // AI 모델·추론 강도 설정 즉시 저장 (실행기 재시작 없이 다음 검토 요청부터 적용)
+  app.post('/api/sidebar/ai-settings', wrap(async (req, res) => {
+    const body = req.body || {};
+    const curSettings = readAiSettings();
+    const targetProvider = normalizeProvider(body.provider || codex.provider || curSettings.provider);
+    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort };
+    const nextModel = body.model !== undefined ? String(body.model ?? '').trim() : savedProfile.model;
+    const nextEffort = body.effort !== undefined
+      ? sanitizeEffort(targetProvider, body.effort, { allowEmpty: true })
+      : savedProfile.effort;
+    const aiSettings = writeAiSettings({
+      provider: curSettings.provider,
+      model: targetProvider === curSettings.provider ? nextModel : undefined,
+      effort: targetProvider === curSettings.provider ? nextEffort : undefined,
+    });
+    if (targetProvider !== curSettings.provider) {
+      const updated = {
+        ...aiSettings,
+        profiles: {
+          ...aiSettings.profiles,
+          [targetProvider]: { model: nextModel, effort: nextEffort },
+        },
+      };
+      fs.writeFileSync(AI_SETTINGS_PATH, JSON.stringify(updated, null, 2), 'utf-8');
+      return res.json({ ok: true, codex: codex.info(), aiSettings: updated });
+    }
+    if (codex.provider === targetProvider) {
+      codex.model = nextModel;
+      codex.effort = nextEffort;
+    }
+    res.json({ ok: true, codex: codex.info(), aiSettings });
+  }));
+
+  // AI 실행기 워커 제어 (Codex · Claude Code · Gemini Antigravity)
   app.post('/api/sidebar/codex/start', wrap(async (req, res) => {
-    const { model = '', effort = 'medium' } = req.body || {};
+    const body = req.body || {};
+    const curSettings = readAiSettings();
+    const targetProvider = normalizeProvider(body.provider || codex.provider || curSettings.provider);
+    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort };
+    const nextModel = body.model !== undefined ? String(body.model ?? '').trim() : savedProfile.model;
+    const nextEffort = body.effort !== undefined
+      ? sanitizeEffort(targetProvider, body.effort, { allowEmpty: true })
+      : savedProfile.effort;
+
+    const aiSettings = writeAiSettings({ provider: targetProvider, model: nextModel, effort: nextEffort });
     await codex.stop();
-    res.json({ ok: true, codex: codex.start({ model, effort }) });
+    const info = codex.start({ provider: targetProvider, model: nextModel, effort: nextEffort });
+    res.json({ ok: true, codex: info, aiSettings });
   }));
 
   app.post('/api/sidebar/codex/stop', wrap(async (req, res) => {
-    res.json({ ok: true, codex: await codex.stop() });
+    res.json({ ok: true, codex: await codex.stop(), aiSettings: readAiSettings() });
   }));
 
   app.post('/api/sidebar/codex/check', wrap(async (req, res) => {
-    const { model = '', effort = 'medium' } = req.body || {};
-    const check = await codex.check({ model, effort });
-    res.json({ ok: check.ok, check, codex: codex.info() });
+    const body = req.body || {};
+    const curSettings = readAiSettings();
+    const targetProvider = normalizeProvider(body.provider || codex.provider || curSettings.provider);
+    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort };
+    const checkModel = body.model !== undefined ? String(body.model ?? '').trim() : savedProfile.model;
+    const checkEffort = body.effort !== undefined
+      ? sanitizeEffort(targetProvider, body.effort, { allowEmpty: true })
+      : savedProfile.effort;
+    const check = await codex.check({ provider: targetProvider, model: checkModel, effort: checkEffort });
+    res.json({ ok: check.ok, ...(check.error ? { error: check.error } : {}), check, codex: codex.info() });
   }));
 
   // 도킹 설정 제어

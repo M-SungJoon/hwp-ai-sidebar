@@ -48,8 +48,8 @@ function classifyProposalCategory(p) {
   const bNoSp = b.replace(/\s+/g, '');
   if (a && b && aNoSp === bNoSp) return 'spacing';
 
-  // 기호·구두점·물결표·가운뎃점 통일 (글자 자체는 동일)
-  const stripSym = (s) => s.replace(/[\s\uFF5E\u223C~\u2024\u0387\u318D\u00B7\u2013\u2014\uFF0D\-.,·•/()[\]]/g, '');
+  // 기호·구두점·물결표·가운뎃점(특수 점/하이픈 변형 포함) 통일 (글자 자체는 동일)
+  const stripSym = (s) => s.replace(/[\s\uFF5E\u223C~\u2024\u0387\u318D\u00B7\u2027\u2219\u30FB\u2022\u2010\u2011\u2013\u2014\u2212\uFF0D\-.,·•/()[\]]/g, '');
   if (a && b && stripSym(a) === stripSym(b)) return 'symbol';
 
   // 단위 표기 통일 (숫자 값은 그대로이거나 ㏈/㎩2s → ㏈ re 1 μ㎩²·s 같은 순수 단위 표현)
@@ -84,10 +84,87 @@ function getProposalBadgeInfo(p) {
   return cat ? { label: cat.label, badgeClass: cat.badgeClass } : { label: '문장 수정', badgeClass: 'badge-type' };
 }
 
+const ALL_FOCUS_IDS = ['numbers', 'sentence', 'word', 'symbol', 'spacing'];
+const FOCUS_LABELS = {
+  numbers: '수치·표 계산',
+  sentence: '문장·논리',
+  word: '용어·오탈자',
+  symbol: '기호·단위',
+  spacing: '띄어쓰기·문법',
+};
+
+const AI_PROVIDER_FALLBACK = [
+  {
+    id: 'codex',
+    label: 'Codex (ChatGPT)',
+    shortLabel: 'Codex',
+    loginHint: 'ChatGPT 구독 계정 (codex login · API 키 미사용)',
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    defaultEffort: 'medium',
+    models: [
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+      { id: 'gpt-6-astra', label: 'GPT-6-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+      { id: 'gpt-6-sol', label: 'GPT-6-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'medium' },
+      { id: 'gpt-6-luna', label: 'GPT-6-Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+      { id: 'gpt-5.6-luna', label: 'GPT-5.6-Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    ],
+  },
+  {
+    id: 'claude-code',
+    label: 'Claude (Claude Code)',
+    shortLabel: 'Claude',
+    loginHint: 'Claude 구독 계정 (claude auth login · API 키 미사용)',
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    defaultEffort: 'medium',
+    models: [
+      { id: 'fable', label: 'Fable 최신 (자동)' },
+      { id: 'opus', label: 'Opus 최신 (자동)' },
+      { id: 'sonnet', label: 'Sonnet 최신 (자동)' },
+      { id: 'haiku', label: 'Haiku 최신 (자동)' },
+      { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+      { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
+    ],
+  },
+  {
+    id: 'antigravity',
+    label: 'Gemini (Antigravity)',
+    shortLabel: 'Gemini',
+    loginHint: 'Google Antigravity 로그인 (agy · Gemini·Antigravity 모델)',
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    defaultEffort: 'medium',
+    models: [
+      { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-3.5-pro', label: 'Gemini 3.5 Pro' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+    ],
+  },
+];
+
+const EFFORT_LABELS = {
+  '': '추론: 기본',
+  low: '추론: 낮음',
+  medium: '추론: 보통',
+  high: '추론: 높음',
+  xhigh: '추론: 매우 높음',
+  max: '추론: 최대',
+  ultra: '추론: 울트라',
+};
+
 const state = {
   hwp: null,
   session: null,
   codex: null,
+  aiProviders: AI_PROVIDER_FALLBACK,
+  aiSettings: null,
+  settingsDraftProvider: 'codex',
+  settingsDraftProfiles: {},
   core: null,
   dock: { enabled: true, side: 'right', width: 440 },
   doc: null,
@@ -101,7 +178,7 @@ const state = {
   selectedPids: new Set(),
   groupLocateCursor: new Map(),
   proposalQuery: '',
-  categoryFilter: 'all',
+  categoryFilters: new Set(),
   searchOpen: false,
   focusedCardIndex: -1,
   selectedAids: new Set(),
@@ -124,6 +201,7 @@ const state = {
   dismissedSummaryRid: null,
   composerExpandedOverride: null, // null (auto) | true | false
   activePresetId: '',
+  focusCategories: new Set(ALL_FOCUS_IDS),
   lastPresetPrompt: '',
   lastSubmittedInstruction: '',
   settingsHydrated: false,
@@ -162,6 +240,8 @@ function announceStatus(msg) {
 
 const renderCache = {
   codexLogsSig: null,
+  aiModelsSig: null,
+  aiEffortsSig: null,
   folderPickerSig: null,
   attachFilterSig: null,
   attachListSig: null,
@@ -386,10 +466,194 @@ function isRequestRunning(req = getLatestRequest()) {
   return ['pending', 'working', 'waiting', 'awaiting_answer', 'queued'].includes(req.status);
 }
 
+function getProviderInfo(providerId) {
+  const list = Array.isArray(state.aiProviders) && state.aiProviders.length ? state.aiProviders : AI_PROVIDER_FALLBACK;
+  return list.find((p) => p.id === providerId) || list[0] || AI_PROVIDER_FALLBACK[0];
+}
+
+function getActiveProviderId() {
+  return state.codex?.provider || state.aiSettings?.provider || 'codex';
+}
+
+function getSavedProfile(providerId) {
+  const info = getProviderInfo(providerId);
+  const fromSettings = state.aiSettings?.profiles?.[providerId];
+  if (fromSettings) {
+    return {
+      model: String(fromSettings.model || '').trim(),
+      effort: fromSettings.effort != null ? String(fromSettings.effort) : info.defaultEffort,
+    };
+  }
+  if (state.codex?.provider === providerId) {
+    return {
+      model: String(state.codex.model || '').trim(),
+      effort: state.codex.effort != null ? String(state.codex.effort) : info.defaultEffort,
+    };
+  }
+  return { model: '', effort: info.defaultEffort };
+}
+
+function getDraftProfile(providerId) {
+  if (state.settingsDraftProfiles[providerId]) {
+    return state.settingsDraftProfiles[providerId];
+  }
+  const saved = getSavedProfile(providerId);
+  const info = getProviderInfo(providerId);
+  const knownIds = new Set((info.models || []).map((m) => m.id));
+  return {
+    model: saved.model,
+    effort: saved.effort,
+    customMode: Boolean(saved.model && !knownIds.has(saved.model)),
+  };
+}
+
+function captureCurrentSettingsDraft() {
+  const providerId = state.settingsDraftProvider || getActiveProviderId();
+  const modelSel = $('aiModelSelect');
+  const customInput = $('codexModelInput');
+  const effortSel = $('codexEffortSelect');
+  if (!modelSel || !effortSel) return;
+  const customMode = modelSel.value === '__custom__';
+  const model = customMode ? String(customInput?.value || '').trim() : String(modelSel.value || '').trim();
+  const effort = String(effortSel.value || '').trim();
+  state.settingsDraftProfiles[providerId] = { model, effort, customMode };
+}
+
+function getSelectedSettingsFormValues() {
+  const provider = state.settingsDraftProvider || getActiveProviderId();
+  const modelSel = $('aiModelSelect');
+  const customInput = $('codexModelInput');
+  const effortSel = $('codexEffortSelect');
+  const customMode = modelSel?.value === '__custom__';
+  const model = customMode
+    ? String(customInput?.value || '').trim()
+    : String(modelSel?.value || '').trim();
+  const effort = String(effortSel?.value ?? '').trim();
+  return { provider, model, effort };
+}
+
+function renderAiSettingsPanel({ forceValues = false } = {}) {
+  const activeProvider = getActiveProviderId();
+  const activeInfo = getProviderInfo(activeProvider);
+  const draftProvider = state.settingsDraftProvider || activeProvider;
+  const draftInfo = getProviderInfo(draftProvider);
+
+  // 현재 실행 중 배지
+  const badge = $('aiActiveBadge');
+  if (badge) {
+    const st = state.codex?.status;
+    const statusText = st === 'running' ? '실행 중' : st === 'starting' ? '시작 중' : st === 'error' ? '오류' : '중지됨';
+    badge.textContent = `${activeInfo.shortLabel} ${statusText}`;
+    badge.className = `ai-active-badge${st === 'error' ? ' is-error' : (st !== 'running' && st !== 'starting') ? ' is-stopped' : ''}`;
+  }
+
+  // 프로바이더 선택 버튼
+  const toggle = $('aiProviderToggle');
+  if (toggle) {
+    for (const btn of toggle.querySelectorAll('.provider-btn')) {
+      const isSelected = btn.dataset.provider === draftProvider;
+      btn.classList.toggle('active', isSelected);
+      btn.setAttribute('aria-checked', String(isSelected));
+    }
+  }
+
+  // 로그인 안내
+  const hint = $('aiProviderHint');
+  if (hint) {
+    hint.textContent = draftInfo.loginHint || '';
+  }
+
+  // 모델 목록 & 드롭다운 갱신
+  const modelSel = $('aiModelSelect');
+  const customRow = $('customModelRow');
+  const customInput = $('codexModelInput');
+  const effortSel = $('codexEffortSelect');
+  const draft = getDraftProfile(draftProvider);
+  const models = Array.isArray(draftInfo.models) ? draftInfo.models : [];
+  const knownIds = new Set(models.map((m) => m.id));
+
+  if (modelSel) {
+    const modelsSig = JSON.stringify([draftProvider, models.map((m) => [m.id, m.label || ''])]);
+    if (renderCache.aiModelsSig !== modelsSig) {
+      renderCache.aiModelsSig = modelsSig;
+      const optionsHtml = [
+        '<option value="">모델: 기본 (자동)</option>',
+        ...models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`),
+        '<option value="__custom__">직접 입력...</option>',
+      ].join('');
+      modelSel.innerHTML = optionsHtml;
+      forceValues = true;
+    }
+
+    if (forceValues || document.activeElement !== modelSel) {
+      if (draft.customMode || (draft.model && !knownIds.has(draft.model))) {
+        modelSel.value = '__custom__';
+        customRow?.classList.remove('hidden');
+        if (customInput && (forceValues || document.activeElement !== customInput)) {
+          customInput.value = draft.model || '';
+        }
+      } else {
+        modelSel.value = draft.model || '';
+        customRow?.classList.add('hidden');
+        if (customInput && forceValues) customInput.value = '';
+      }
+    }
+  }
+
+  // 추론 강도 목록 (프로바이더 + 선택된 모델별 허용 강도 반영)
+  if (effortSel) {
+    const chosenModelId = modelSel?.value === '__custom__'
+      ? String(customInput?.value || '').trim()
+      : String(modelSel?.value || '').trim();
+    const modelObj = models.find((m) => m.id === chosenModelId);
+    const allowedEfforts = Array.isArray(modelObj?.efforts) && modelObj.efforts.length
+      ? modelObj.efforts
+      : (Array.isArray(draftInfo.efforts) && draftInfo.efforts.length ? draftInfo.efforts : ['low', 'medium', 'high']);
+
+    const effortsSig = JSON.stringify([draftProvider, chosenModelId, allowedEfforts]);
+    if (renderCache.aiEffortsSig !== effortsSig) {
+      renderCache.aiEffortsSig = effortsSig;
+      const opts = [
+        '<option value="">추론: 기본</option>',
+        ...allowedEfforts.map((ef) => `<option value="${escapeHtml(ef)}">${escapeHtml(EFFORT_LABELS[ef] || `추론: ${ef}`)}</option>`),
+      ];
+      effortSel.innerHTML = opts.join('');
+      forceValues = true;
+    }
+
+    let nextEffort = draft.effort != null ? String(draft.effort) : '';
+    if (nextEffort && !allowedEfforts.includes(nextEffort)) {
+      nextEffort = (modelObj?.defaultEffort && allowedEfforts.includes(modelObj.defaultEffort))
+        ? modelObj.defaultEffort
+        : allowedEfforts[0] || '';
+      state.settingsDraftProfiles[draftProvider] = { ...draft, effort: nextEffort };
+    }
+    if (forceValues || document.activeElement !== effortSel) {
+      effortSel.value = nextEffort;
+    }
+  }
+
+  // 재시작/전환 버튼 라벨
+  const restartBtn = $('codexRestartBtn');
+  if (restartBtn && !restartBtn.disabled) {
+    const isRunningOrStarting = state.codex?.status === 'running' || state.codex?.status === 'starting';
+    if (draftProvider !== activeProvider) {
+      restartBtn.textContent = `${draftInfo.shortLabel}로 전환`;
+    } else if (!isRunningOrStarting) {
+      restartBtn.textContent = `${draftInfo.shortLabel} 시작`;
+    } else {
+      restartBtn.textContent = '실행기 재시작';
+    }
+  }
+}
+
 function hydrateSettingsFromState({ force = false } = {}) {
   const drawer = $('settingsDrawer');
   const isOpen = drawer && !drawer.classList.contains('hidden');
-  if (!force && state.settingsHydrated && isOpen) return;
+  if (!force && state.settingsHydrated && isOpen) {
+    renderAiSettingsPanel({ forceValues: false });
+    return;
+  }
 
   const active = document.activeElement;
   const setIfUnfocused = (id, val) => {
@@ -403,10 +667,13 @@ function hydrateSettingsFromState({ force = false } = {}) {
     if (state.dock.side) setIfUnfocused('dockSideSelect', state.dock.side);
     if (state.dock.width) setIfUnfocused('dockWidthInput', state.dock.width);
   }
-  if (state.codex) {
-    setIfUnfocused('codexModelInput', state.codex.model || '');
-    if (state.codex.effort) setIfUnfocused('codexEffortSelect', state.codex.effort);
+  if (!state.settingsHydrated) {
+    state.settingsDraftProvider = getActiveProviderId();
+    state.settingsDraftProfiles = {};
+  } else if (force) {
+    state.settingsDraftProvider = getActiveProviderId();
   }
+  renderAiSettingsPanel({ forceValues: force || !state.settingsHydrated });
   state.settingsHydrated = true;
 }
 
@@ -437,12 +704,14 @@ function renderComposerCollapse() {
     if (!hasDoc) {
       $('composerSummaryText').textContent = '문서를 불러온 뒤 검토 지시를 입력할 수 있습니다';
     } else {
+      const pShort = getProviderInfo(getActiveProviderId()).shortLabel;
       const scopeLabel = state.scope === 'selection' ? '선택 영역' : '문서 전체';
+      const focusPart = getFocusSummaryLabel(true);
       const attCount = state.selectedAids.size;
       const attPart = attCount ? ` · 참고 ${attCount}건` : '';
       const instr = ($('instructionInput')?.value || state.lastSubmittedInstruction || '').trim();
       const snippet = instr ? ` · ${instr.slice(0, 22)}${instr.length > 22 ? '…' : ''}` : '';
-      $('composerSummaryText').textContent = `${scopeLabel}${attPart}${snippet}`;
+      $('composerSummaryText').textContent = `${pShort} · ${scopeLabel}${focusPart ? ` · ${focusPart}` : ''}${attPart}${snippet}`;
     }
   }
 }
@@ -569,24 +838,43 @@ function renderHeader() {
     offlineBanner.classList.toggle('hidden', state.pollFailCount < 2);
   }
 
-  // AI 엔진 칩 (비개발자 친화 라벨)
+  // AI 엔진 칩 (현재 선택된 AI 연결 + 상태 표시)
   const cx = state.codex;
   const cxDot = $('codexDot');
+  const cxChip = $('codexChip');
+  const activeProvider = getActiveProviderId();
+  const activeInfo = getProviderInfo(activeProvider);
+  const pShort = activeInfo.shortLabel;
   if (state.pollFailCount >= 2) {
     cxDot.className = 'chip-dot error';
     $('codexLabel').textContent = '연결 끊김';
   } else if (cx?.status === 'running') {
     cxDot.className = 'chip-dot online';
-    $('codexLabel').textContent = 'AI 엔진 준비됨';
+    $('codexLabel').textContent = `${pShort} 준비됨`;
   } else if (cx?.status === 'starting') {
     cxDot.className = 'chip-dot warn';
-    $('codexLabel').textContent = 'AI 엔진 시작 중';
+    $('codexLabel').textContent = `${pShort} 시작 중`;
   } else if (cx?.status === 'error') {
     cxDot.className = 'chip-dot error';
-    $('codexLabel').textContent = 'AI 엔진 오류';
+    $('codexLabel').textContent = `${pShort} 오류`;
   } else {
     cxDot.className = 'chip-dot';
-    $('codexLabel').textContent = 'AI 엔진 중지됨';
+    $('codexLabel').textContent = `${pShort} 중지됨`;
+  }
+  if (cxChip) {
+    const parts = [activeInfo.label];
+    if (cx?.model) parts.push(`모델: ${cx.model}`);
+    if (cx?.effort) parts.push(`추론: ${cx.effort}`);
+    cxChip.title = `${parts.join(' · ')} (클릭해 AI 연결 설정 열기)`;
+  }
+
+  // 컴포저 빠른 AI 연결 선택 드롭다운 동기화
+  const composerProviderSel = $('composerProviderSelect');
+  if (composerProviderSel) {
+    if (document.activeElement !== composerProviderSel && composerProviderSel.value !== activeProvider) {
+      composerProviderSel.value = activeProvider;
+    }
+    composerProviderSel.disabled = state.busy || isRequestRunning();
   }
 
   // Dock button
@@ -1145,18 +1433,19 @@ function renderActiveRequest() {
     const badge = $('reqStatusBadge');
     const statusText = $('reqStatusText');
 
+    const activeShort = getProviderInfo(getActiveProviderId()).shortLabel;
     if (isAwaiting) {
       statusText.textContent = '답변 대기';
       badge.className = 'badge badge-pending';
-      $('reqTitle').textContent = 'AI가 확인 질문을 보냈습니다';
+      $('reqTitle').textContent = `${activeShort}가 확인 질문을 보냈습니다`;
     } else if (latest.status === 'pending' || latest.status === 'queued') {
       statusText.textContent = '대기 중';
       badge.className = 'badge badge-pending';
-      $('reqTitle').textContent = 'AI 엔진이 요청을 준비하는 중...';
+      $('reqTitle').textContent = `${activeShort} 실행기가 요청을 준비하는 중...`;
     } else {
       statusText.textContent = '검토 중';
       badge.className = 'badge badge-working';
-      $('reqTitle').textContent = 'AI가 문서를 읽고 제안을 작성 중...';
+      $('reqTitle').textContent = `${activeShort}가 문서를 읽고 제안을 작성 중...`;
     }
 
     const staleHint = $('reqStaleHint');
@@ -1216,13 +1505,11 @@ function renderActiveRequest() {
   }
 
   const dismissed = state.dismissedSummaryRid != null && state.dismissedSummaryRid === latest.rid;
-  if (!running && !dismissed && (latest.summary || latest.error)) {
-    const isErr = Boolean(latest.error);
-    summaryCard.classList.toggle('is-error', isErr);
+  if (!running && !dismissed && latest.error) {
     summaryCard.classList.remove('hidden');
-    $('summaryTitle').textContent = isErr ? 'AI 검토 실패' : 'AI 검토 요약';
-    $('summaryText').textContent = isErr ? String(latest.error) : String(latest.summary);
-    $('summaryErrorActions')?.classList.toggle('hidden', !isErr);
+    $('summaryTitle').textContent = 'AI 검토 실패';
+    $('summaryText').textContent = String(latest.error);
+    $('summaryErrorActions')?.classList.remove('hidden');
   } else {
     summaryCard.classList.add('hidden');
   }
@@ -1306,24 +1593,35 @@ function mergeDiffOps(ops) {
   return merged;
 }
 
-function renderInlineRedlineHtml(before, after) {
+function renderStackedDiffHtml(before, after) {
+  let beforeHtml = escapeHtml(before);
+  let afterHtml = escapeHtml(after);
+
   const a = tokenizeForDiff(before);
   const b = tokenizeForDiff(after);
   const ops = computeTokenLcs(a, b);
-  if (!ops) return null;
+  if (ops) {
+    const eqChars = ops.filter((o) => o.kind === 'eq' && o.text.trim()).reduce((acc, o) => acc + o.text.length, 0);
+    const maxChars = Math.max(before.trim().length, after.trim().length, 1);
+    if (eqChars > 0 && eqChars / maxChars >= 0.2) {
+      const merged = mergeDiffOps(ops);
+      beforeHtml = merged
+        .filter((seg) => seg.kind !== 'ins')
+        .map((seg) => (seg.kind === 'del' ? `<mark class="diff-mark-del">${escapeHtml(seg.text)}</mark>` : escapeHtml(seg.text)))
+        .join('');
+      afterHtml = merged
+        .filter((seg) => seg.kind !== 'del')
+        .map((seg) => (seg.kind === 'ins' ? `<mark class="diff-mark-ins">${escapeHtml(seg.text)}</mark>` : escapeHtml(seg.text)))
+        .join('');
+    }
+  }
 
-  const eqChars = ops.filter((o) => o.kind === 'eq' && o.text.trim()).reduce((acc, o) => acc + o.text.length, 0);
-  const maxChars = Math.max(before.trim().length, after.trim().length, 1);
-  // 65% 이상 전면 재작성된 문단은 전/후 2단 블록이 더 읽기 쉬움
-  if (eqChars / maxChars < 0.35) return null;
-
-  const merged = mergeDiffOps(ops);
-  const html = merged.map((seg) => {
-    if (seg.kind === 'eq') return escapeHtml(seg.text);
-    if (seg.kind === 'del') return `<del class="diff-tok-del">${escapeHtml(seg.text)}</del>`;
-    return `<ins class="diff-tok-ins">${escapeHtml(seg.text)}</ins>`;
-  }).join('');
-  return `<div class="diff-block"><div class="diff-inline">${html}</div></div>`;
+  return `
+    <div class="diff-block">
+      <div class="diff-del">${beforeHtml}</div>
+      <div class="diff-ins">${afterHtml}</div>
+    </div>
+  `;
 }
 
 function firstLineSnippet(raw) {
@@ -1390,9 +1688,14 @@ function describeSubtleDiff(p) {
     '\u2024': '점 기호(․)',
     '\u0387': '그리스 점(·)',
     '\u318D': '아래아(ㆍ)',
+    '\u2027': '가운뎃점 변형(‧)',
+    '\u2219': '불릿 점(∙)',
+    '\u30FB': '전각 가운뎃점(・)',
     '\u00B7': '가운뎃점(·)',
+    '\u2010': '하이픈 변형(‐)',
     '\u2013': '긴 대시(–)',
     '\u2014': '줄표(—)',
+    '\u2212': '빼기 기호(−)',
     '\uFF0D': '전각 하이픈(－)',
     '-': '하이픈(-)',
   };
@@ -1402,12 +1705,12 @@ function describeSubtleDiff(p) {
   } else {
     const stripLookalikes = (s) => s
       .replace(/[\uFF5E\u223C~]/g, '~')
-      .replace(/[\u2024\u0387\u318D\u00B7]/g, '·')
-      .replace(/[\u2013\u2014\uFF0D-]/g, '-');
+      .replace(/[\u2024\u0387\u318D\u2027\u2219\u30FB\u2022\u00B7]/g, '·')
+      .replace(/[\u2010\u2011\u2013\u2014\u2212\uFF0D-]/g, '-');
     if (stripLookalikes(before) === stripLookalikes(after)) {
       if (/[\uFF5E\u223C~]/.test(before) && before.replace(/[\uFF5E\u223C~]/g, '') === after.replace(/[\uFF5E\u223C~]/g, '')) {
         notes.push('물결표 기호 표기를 통일했습니다.');
-      } else if (/[\u2024\u0387\u318D\u00B7]/.test(before)) {
+      } else if (/[\u2024\u0387\u318D\u2027\u2219\u30FB\u2022\u00B7]/.test(before)) {
         notes.push('가운뎃점(·) 기호 표기를 통일했습니다.');
       } else {
         notes.push('하이픈(-) 기호 표기를 통일했습니다.');
@@ -1452,14 +1755,7 @@ function renderProposalDiff(p) {
     const del = String(p.find ?? p.original ?? '');
     const ins = String(p.replace ?? '');
     if (del && ins) {
-      const inlineHtml = renderInlineRedlineHtml(del, ins);
-      if (inlineHtml) return inlineHtml;
-      return `
-        <div class="diff-block">
-          <div class="diff-del"><span class="diff-label">변경 전</span><span class="diff-del-text">${escapeHtml(del)}</span></div>
-          <div class="diff-ins"><span class="diff-label">변경 후</span>${escapeHtml(ins)}</div>
-        </div>
-      `;
+      return renderStackedDiffHtml(del, ins);
     }
     if (del && !ins) {
       return `<div class="diff-block"><div class="diff-del"><span class="diff-label">삭제</span><span class="diff-del-text">${escapeHtml(del)}</span></div></div>`;
@@ -1560,6 +1856,7 @@ function renderExceptionsDrawer() {
   if (compCnt) compCnt.textContent = countStr;
   const tbCnt = $('toolbarExceptionCount');
   if (tbCnt) tbCnt.textContent = countStr;
+  $('openExceptionsBtn')?.classList.toggle('has-exceptions', rules.length > 0);
 
   const matchingPids = findMatchingPendingForAllExceptions(rules, state.proposals || []);
   const matchBanner = $('exceptionMatchBanner');
@@ -1667,7 +1964,7 @@ function updateProposalCounts() {
   const selCount = state.selectedPids.size;
   const showSel = state.filter === 'pending' && selCount > 0;
 
-  // 체크 선택 중에는 상단 [모두 반영/거절]을 숨겨 중복 초록 CTA 제거 및 세로 공간 확보
+  // 선택 항목이 있을 때는 상단 [모두 반영/거절]과 동일한 위치에 [선택 N건 반영/선택 거절] 표시
   const bulk = $('bulkActions');
   bulk.classList.toggle('hidden', state.filter !== 'pending' || pending.length === 0 || showSel);
   $('applyAllBtn').disabled = state.busy || mismatch;
@@ -1677,12 +1974,23 @@ function updateProposalCounts() {
   if (selBar) {
     selBar.classList.toggle('hidden', !showSel);
     if (showSel) {
-      $('selectionActionCount').textContent = `${selCount}건 선택됨`;
       $('applySelectedBtn').textContent = `선택 ${selCount}건 반영`;
       $('applySelectedBtn').disabled = state.busy || mismatch;
       $('rejectSelectedBtn').disabled = state.busy;
+    }
+  }
+
+  const selInlineMeta = $('selectionInlineMeta');
+  if (selInlineMeta) {
+    selInlineMeta.classList.toggle('hidden', !showSel);
+    if (showSel) {
+      $('selectionActionCount').textContent = `${selCount}건 선택`;
       $('clearSelectedPidsBtn').disabled = state.busy;
     }
+  }
+  const countInfoEl = $('proposalCountInfo');
+  if (countInfoEl) {
+    countInfoEl.classList.toggle('hidden', showSel);
   }
 
   const memoBulk = $('memoBulkActions');
@@ -1706,9 +2014,9 @@ function renderSearchBarState() {
 }
 
 // 체크박스 변경 시 전체 innerHTML 재렌더링 없이 선택 상태·포커스만 즉시 동기화
-function matchesProposalCategory(p, cat = state.categoryFilter) {
-  if (!cat || cat === 'all') return true;
-  return classifyProposalCategory(p) === cat;
+function matchesProposalCategory(p, cats = state.categoryFilters) {
+  if (!cats || cats.size === 0) return true;
+  return cats.has(classifyProposalCategory(p));
 }
 
 function syncSelectionDom() {
@@ -1811,28 +2119,28 @@ function renderProposals() {
   const clearSearchBtn = $('clearProposalSearchBtn');
   if (clearSearchBtn) clearSearchBtn.classList.toggle('hidden', !query);
 
-  const pendingGroupedStats = state.filter === 'pending' ? buildGroupedPendingEntries(pending) : null;
+  const rawList = state.filter === 'pending' ? pending : state.filter === 'applied' ? applied : rejected;
+  const tabGroupedStats = state.filter !== 'memos' ? buildGroupedPendingEntries(rawList) : null;
   const groupBtn = $('groupDuplicatesBtn');
   if (groupBtn) {
-    const hasDups = Boolean(pendingGroupedStats && pendingGroupedStats.dupGroupCount > 0);
-    groupBtn.classList.toggle('hidden', state.filter !== 'pending' || !hasDups);
+    const hasDups = Boolean(tabGroupedStats && tabGroupedStats.dupGroupCount > 0);
+    groupBtn.classList.toggle('hidden', state.filter === 'memos' || !hasDups);
     groupBtn.setAttribute('aria-pressed', String(Boolean(state.groupDuplicates)));
     if (hasDups) {
       groupBtn.textContent = state.groupDuplicates
-        ? `묶음 ${pendingGroupedStats.dupGroupCount}`
-        : `묶기 (${pendingGroupedStats.dupGroupCount})`;
+        ? `묶음 ${tabGroupedStats.dupGroupCount}`
+        : `묶기 (${tabGroupedStats.dupGroupCount})`;
     }
   }
 
   const countInfo = $('proposalCountInfo');
   const filteredMemos = state.filter === 'memos' ? memos.filter((m) => matchesMemoQuery(m, query)) : [];
-  const rawList = state.filter === 'pending' ? pending : state.filter === 'applied' ? applied : rejected;
 
-  // 카테고리 필터 칩 바 갱신 (2개 이상의 카테고리가 있을 때만 노출)
+  // 카테고리 필터 칩 바 갱신 (2개 이상의 카테고리가 있을 때만 노출, 복수 선택 지원)
   const catRow = $('categoryFilterRow');
   if (catRow) {
     if (state.filter === 'memos' || !rawList.length) {
-      state.categoryFilter = 'all';
+      state.categoryFilters.clear();
       if (renderCache.categoryFilterSig !== 'hidden') {
         catRow.classList.add('hidden');
         catRow.innerHTML = '';
@@ -1845,24 +2153,27 @@ function renderProposals() {
         catCounts[cid] = (catCounts[cid] || 0) + 1;
       }
       const presentCats = PROPOSAL_CATEGORIES.filter((c) => (catCounts[c.id] || 0) > 0);
-      if (state.categoryFilter !== 'all' && !catCounts[state.categoryFilter]) {
-        state.categoryFilter = 'all';
+      for (const cid of [...state.categoryFilters]) {
+        if (!catCounts[cid]) state.categoryFilters.delete(cid);
       }
       if (presentCats.length < 2) {
+        state.categoryFilters.clear();
         if (renderCache.categoryFilterSig !== 'hidden') {
           catRow.classList.add('hidden');
           catRow.innerHTML = '';
           renderCache.categoryFilterSig = 'hidden';
         }
       } else {
-        const catSig = JSON.stringify([state.categoryFilter, rawList.length, presentCats.map((c) => [c.id, catCounts[c.id]])]);
+        const selectedCats = [...state.categoryFilters].sort();
+        const isAllCats = selectedCats.length === 0;
+        const catSig = JSON.stringify([selectedCats, rawList.length, presentCats.map((c) => [c.id, catCounts[c.id]])]);
         if (renderCache.categoryFilterSig !== catSig) {
           renderCache.categoryFilterSig = catSig;
           catRow.classList.remove('hidden');
           catRow.innerHTML = [
-            `<button type="button" class="cat-chip ${state.categoryFilter === 'all' ? 'active' : ''}" data-cat="all" aria-pressed="${state.categoryFilter === 'all'}">전체 ${rawList.length}</button>`,
+            `<button type="button" class="cat-chip ${isAllCats ? 'active' : ''}" data-cat="all" aria-pressed="${isAllCats}">전체 ${rawList.length}</button>`,
             ...presentCats.map((c) => {
-              const active = state.categoryFilter === c.id;
+              const active = state.categoryFilters.has(c.id);
               return `<button type="button" class="cat-chip ${active ? 'active' : ''}" data-cat="${c.id}" aria-pressed="${active}">${escapeHtml(c.label)} ${catCounts[c.id]}</button>`;
             }),
           ].join('');
@@ -1874,7 +2185,7 @@ function renderProposals() {
   const filteredList = state.filter === 'memos'
     ? []
     : rawList.filter((p) => matchesProposalCategory(p) && matchesProposalQuery(p, query));
-  const useGrouping = state.filter === 'pending' && state.groupDuplicates && !state.editingProposal;
+  const useGrouping = state.filter !== 'memos' && state.groupDuplicates && !state.editingProposal;
   const displayGrouped = useGrouping ? buildGroupedPendingEntries(filteredList) : null;
 
   // 표시 항목 전체 선택 체크박스 상태 동기화
@@ -1891,15 +2202,16 @@ function renderProposals() {
     }
   }
 
+  const hasCategoryFilter = state.categoryFilters.size > 0;
   if (countInfo) {
     if (state.filter === 'memos') {
       countInfo.textContent = query ? `${filteredMemos.length}/${memos.length}건` : `${memos.length}건`;
     } else if (useGrouping && displayGrouped && displayGrouped.dupGroupCount > 0) {
-      countInfo.textContent = (query || state.categoryFilter !== 'all')
+      countInfo.textContent = (query || hasCategoryFilter)
         ? `${displayGrouped.entries.length}개 (${filteredList.length}건)`
         : `${displayGrouped.entries.length}개 · ${filteredList.length}건`;
     } else {
-      countInfo.textContent = (query || state.categoryFilter !== 'all')
+      countInfo.textContent = (query || hasCategoryFilter)
         ? `${filteredList.length}/${rawList.length}건`
         : (rawList.length ? `${rawList.length}건` : '');
     }
@@ -1941,7 +2253,7 @@ function renderProposals() {
     state.locatedPid,
     editKey,
     query,
-    state.categoryFilter,
+    [...state.categoryFilters].sort(),
     useGrouping,
     [...state.expandedGroups].sort(),
     [...state.groupLocateCursor.entries()],
@@ -2015,7 +2327,13 @@ function renderProposals() {
   }
 
   if (!filteredList.length) {
-    container.innerHTML = `<div class="empty-state"><div class="empty-title">"${escapeHtml(query)}"와 일치하는 제안이 없습니다</div><div class="empty-desc">문구, 문단 번호 또는 #번호로 검색하거나 검색어를 지워 주세요.</div></div>`;
+    const emptyTitle = query
+      ? `"${escapeHtml(query)}"와 일치하는 제안이 없습니다`
+      : '선택한 유형에 해당하는 제안이 없습니다';
+    const emptyDesc = query
+      ? '문구, 문단 번호 또는 #번호로 검색하거나 필터·검색어를 지워 주세요.'
+      : '다른 유형을 선택하거나 [전체]를 눌러 모든 제안을 확인해 주세요.';
+    container.innerHTML = `<div class="empty-state"><div class="empty-title">${emptyTitle}</div><div class="empty-desc">${emptyDesc}</div></div>`;
     return;
   }
 
@@ -2114,10 +2432,13 @@ function renderProposals() {
     const applyDis = state.busy || mismatch ? 'disabled' : '';
     const findStr = String(sample.find ?? sample.original ?? '');
     const repStr = String(sample.replace ?? '');
+    const isPendingTab = state.filter === 'pending';
+    const isAppliedTab = state.filter === 'applied';
+    const cardStatusClass = isPendingTab ? 'status-pending' : isAppliedTab ? 'status-applied' : 'status-rejected';
 
-    const checkedInGroup = pids.filter((pid) => state.selectedPids.has(pid)).length;
-    const allGroupChecked = checkedInGroup === pids.length;
-    const partialGroupChecked = checkedInGroup > 0 && checkedInGroup < pids.length;
+    const checkedInGroup = isPendingTab ? pids.filter((pid) => state.selectedPids.has(pid)).length : 0;
+    const allGroupChecked = isPendingTab && checkedInGroup === pids.length;
+    const partialGroupChecked = isPendingTab && checkedInGroup > 0 && checkedInGroup < pids.length;
     const groupLocIdx = state.groupLocateCursor.get(key) || 0;
     const nextLocNum = (groupLocIdx % items.length) + 1;
 
@@ -2127,18 +2448,23 @@ function renderProposals() {
           const mRef = formatRefLabel(mRawRef) || `#${m.pid}`;
           const mLoc = getLocateSnippets(m);
           const mLocated = state.locatedPid != null && Number(state.locatedPid) === Number(m.pid);
-          const mChecked = state.selectedPids.has(Number(m.pid));
+          const mChecked = isPendingTab && state.selectedPids.has(Number(m.pid));
+          const mActions = isPendingTab
+            ? `<button type="button" class="btn btn-xs btn-ghost prop-action" data-pid="${m.pid}" data-action="reject" ${dis}>거절</button>
+               <button type="button" class="btn btn-xs btn-success prop-action" data-pid="${m.pid}" data-action="apply" ${applyDis}>반영</button>`
+            : isAppliedTab
+              ? `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${m.pid}" data-action="undo" ${applyDis}>되돌리기</button>`
+              : `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${m.pid}" data-action="reopen" ${dis}>다시 열기</button>`;
           return `
             <div class="group-member-row${mLocated ? ' is-located' : ''}">
               <div class="group-member-info">
-                <label class="card-check-wrap" title="제안 #${m.pid} 선택"><input type="checkbox" class="prop-select-cb" data-pid="${m.pid}" aria-label="제안 #${m.pid} 선택" ${mChecked ? 'checked' : ''} ${dis} /></label>
+                ${isPendingTab ? `<label class="card-check-wrap" title="제안 #${m.pid} 선택"><input type="checkbox" class="prop-select-cb" data-pid="${m.pid}" aria-label="제안 #${m.pid} 선택" ${mChecked ? 'checked' : ''} ${dis} /></label>` : ''}
                 <span class="group-member-pid">#${m.pid}</span>
                 <span class="group-member-ref" title="${escapeHtml(mRawRef)}">${escapeHtml(mRef)}</span>
               </div>
               <div class="group-member-btns">
                 ${mLoc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${m.pid}" data-ref="${escapeHtml(mRawRef)}" data-text="${escapeHtml(mLoc.primary)}" data-alt-text="${escapeHtml(mLoc.fallback)}">위치</button>` : ''}
-                <button type="button" class="btn btn-xs btn-ghost prop-action" data-pid="${m.pid}" data-action="reject" ${dis}>거절</button>
-                <button type="button" class="btn btn-xs btn-success prop-action" data-pid="${m.pid}" data-action="apply" ${applyDis}>반영</button>
+                ${mActions}
               </div>
             </div>`;
         }).join('')}</div>`
@@ -2146,12 +2472,24 @@ function renderProposals() {
 
     const groupExplanation = buildProposalExplanation(sample);
     const groupBadgeInfo = getProposalBadgeInfo(sample);
+    const groupCheckHtml = isPendingTab
+      ? `<label class="card-check-wrap" title="이 묶음 ${items.length}건 모두 선택"><input type="checkbox" class="group-select-cb" data-pids="${pidsCsv}" aria-label="동일 패턴 ${items.length}건 전체 선택" ${allGroupChecked ? 'checked' : ''} data-indeterminate="${partialGroupChecked ? '1' : '0'}" ${dis} /></label>`
+      : '';
+    const groupFooterLeft = isPendingTab
+      ? `<button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${pidsCsv}" data-find="${escapeHtml(findStr)}" data-replace="${escapeHtml(repStr)}" title="이 표기를 예외로 등록하고 일치하는 ${items.length}건을 모두 제외합니다" ${dis}>예외 등록</button>`
+      : '';
+    const groupFooterRight = isPendingTab
+      ? `<button type="button" class="btn btn-xs btn-ghost prop-group-action" data-pids="${pidsCsv}" data-action="reject" ${dis}>${items.length}건 거절</button>
+         <button type="button" class="btn btn-xs btn-success prop-group-action" data-pids="${pidsCsv}" data-action="apply" ${applyDis}>${items.length}건 반영</button>`
+      : isAppliedTab
+        ? `<button type="button" class="btn btn-xs btn-secondary prop-group-action" data-pids="${pidsCsv}" data-action="undo" ${applyDis}>${items.length}건 되돌리기</button>`
+        : `<button type="button" class="btn btn-xs btn-secondary prop-group-action" data-pids="${pidsCsv}" data-action="reopen" ${dis}>${items.length}건 다시 열기</button>`;
 
     return `
-      <article class="proposal-card is-group status-pending${allGroupChecked ? ' is-checked' : ''}" data-group-key="${escapeHtml(key)}">
+      <article class="proposal-card is-group ${cardStatusClass}${allGroupChecked ? ' is-checked' : ''}" data-group-key="${escapeHtml(key)}">
         <div class="proposal-head">
           <div class="proposal-tags">
-            <label class="card-check-wrap" title="이 묶음 ${items.length}건 모두 선택"><input type="checkbox" class="group-select-cb" data-pids="${pidsCsv}" aria-label="동일 패턴 ${items.length}건 전체 선택" ${allGroupChecked ? 'checked' : ''} data-indeterminate="${partialGroupChecked ? '1' : '0'}" ${dis} /></label>
+            ${groupCheckHtml}
             <span class="badge ${groupBadgeInfo.badgeClass}">${escapeHtml(groupBadgeInfo.label)}</span>
             <span class="badge badge-group">동일 패턴 ${items.length}건</span>
             <span class="meta-ref" title="${escapeHtml(locSummary)}">${escapeHtml(locSummary)}</span>
@@ -2172,11 +2510,10 @@ function renderProposals() {
         </div>
         <div class="proposal-actions">
           <div class="proposal-actions-left">
-            <button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${pidsCsv}" data-find="${escapeHtml(findStr)}" data-replace="${escapeHtml(repStr)}" title="이 표기를 예외로 등록하고 일치하는 ${items.length}건을 모두 제외합니다" ${dis}>예외 등록</button>
+            ${groupFooterLeft}
           </div>
           <div class="proposal-actions-right">
-            <button type="button" class="btn btn-xs btn-ghost prop-group-action" data-pids="${pidsCsv}" data-action="reject" ${dis}>${items.length}건 거절</button>
-            <button type="button" class="btn btn-xs btn-success prop-group-action" data-pids="${pidsCsv}" data-action="apply" ${applyDis}>${items.length}건 반영</button>
+            ${groupFooterRight}
           </div>
         </div>
       </article>
@@ -2221,6 +2558,16 @@ async function pollState({ background = false } = {}) {
     state.hwp = s.hwp;
     state.session = s.session;
     state.codex = s.codex;
+    if (Array.isArray(s.aiProviders) && s.aiProviders.length) {
+      state.aiProviders = s.aiProviders.map((p) => {
+        const fb = AI_PROVIDER_FALLBACK.find((x) => x.id === p.id);
+        return {
+          ...p,
+          models: Array.isArray(p.models) && p.models.length ? p.models : (fb?.models || []),
+        };
+      });
+    }
+    if (s.aiSettings) state.aiSettings = s.aiSettings;
     state.core = s.core || null;
     state.dock = s.dock;
     if (Array.isArray(s.exceptions)) state.exceptions = s.exceptions;
@@ -2669,15 +3016,29 @@ async function submitReview() {
   state.composerExpandedOverride = null;
   $('reviewBtn').disabled = true;
   try {
-    const model = $('codexModelInput').value.trim();
-    const effort = $('codexEffortSelect').value;
+    const activeProvider = getActiveProviderId();
+    const activeDraft = state.settingsDraftProfiles[activeProvider];
+    const saved = getSavedProfile(activeProvider);
+    const model = activeDraft
+      ? String(activeDraft.model || '').trim()
+      : (state.codex?.provider === activeProvider
+        ? String(state.codex.model || saved.model || '').trim()
+        : saved.model);
+    const effort = activeDraft
+      ? String(activeDraft.effort ?? '').trim()
+      : (state.codex?.provider === activeProvider
+        ? String(state.codex.effort ?? saved.effort ?? '').trim()
+        : saved.effort);
     const selectedAttachments = [...state.selectedAids];
     const preserveStructure = Boolean($('preserveStructureCheck')?.checked);
+    const focusCategories = [...state.focusCategories];
     const payload = {
       instruction,
+      provider: activeProvider,
       model,
       effort,
       preserveStructure,
+      focusCategories,
       ...(selectedAttachments.length ? { attachments: selectedAttachments } : {}),
     };
     if (state.scope === 'selection' && state.selection?.text) {
@@ -2809,7 +3170,7 @@ async function handleBatchProposalAction(pids, action, label = '') {
   if (!state.session?.docId || state.busy) return;
   const cleanPids = [...new Set((Array.isArray(pids) ? pids : []).map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))];
   if (!cleanPids.length) return;
-  const shouldSyncHwp = action === 'apply'
+  const shouldSyncHwp = (action === 'apply' || action === 'undo')
     && Boolean(getActiveHwpInstance() && state.session.syncMethod !== 'manual-upload');
 
   if (shouldSyncHwp && isDocumentMismatched()) {
@@ -2836,13 +3197,18 @@ async function handleBatchProposalAction(pids, action, label = '') {
     if (shouldSyncHwp && doneCount > 0) {
       try {
         const hadBackup = Boolean(state.session?.lastBackupPath);
-        const locate = buildPostApplyLocate(firstProp, { action: 'apply' });
+        const locate = buildPostApplyLocate(firstProp, { action });
         await pushCurrentDocToHangul({ skipBackupIfExists: true, locate });
         state.hwpSyncNeeded = null;
-        const backupNote = !hadBackup ? ' (원본 자동 백업됨 · Ctrl+Z 취소 가능)' : '';
-        showAlert(`${prefix}을 반영하고 한글 문서에 적용했습니다.${failNote}${backupNote}`, 'success', 4000);
+        if (action === 'undo') {
+          showAlert(`${prefix}을 되돌리고 한글 문서에 적용했습니다.${failNote}`, 'success', 4000);
+        } else {
+          const backupNote = !hadBackup ? ' (원본 자동 백업됨 · Ctrl+Z 취소 가능)' : '';
+          showAlert(`${prefix}을 반영하고 한글 문서에 적용했습니다.${failNote}${backupNote}`, 'success', 4000);
+        }
       } catch (hwpErr) {
-        state.hwpSyncNeeded = { message: `${prefix} 반영은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
+        const verb = action === 'undo' ? '되돌리기' : '반영';
+        state.hwpSyncNeeded = { message: `${prefix} ${verb}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
         showAlert(state.hwpSyncNeeded.message, 'error');
       }
     } else if (action === 'reject' && doneCount > 0) {
@@ -2850,6 +3216,10 @@ async function handleBatchProposalAction(pids, action, label = '') {
         label: '되돌리기',
         onClick: () => reopenProposalsBatch(cleanPids, `${prefix} 거절을 되돌렸습니다.`),
       });
+    } else if (action === 'reopen') {
+      showAlert(`${prefix}을 다시 대기 목록으로 열었습니다.${failNote}`, 'success', 3500);
+    } else if (action === 'undo') {
+      showAlert(`${prefix}을 되돌렸습니다.${failNote}`, 'success', 3500);
     } else {
       showAlert(
         action === 'apply'
@@ -2897,17 +3267,31 @@ function confirmOrRunBatch(pids, action, label) {
   if (count < 5) {
     return handleBatchProposalAction(pids, action, label);
   }
-  const isApply = action === 'apply';
   const modeLabel = $('applyModeSelect')?.value === 'reload' ? '파일 다시 열기' : '본문 교체';
   const hasHwp = Boolean(getActiveHwpInstance() && state.session?.syncMethod !== 'manual-upload');
-  const msg = isApply
-    ? `${label}(${count}건)을${hasHwp ? ` [${modeLabel}] 방식으로 한글에` : ''} 한 번에 반영할까요?`
-    : `${label}(${count}건)을 한 번에 거절할까요?`;
+  let msg = '';
+  let confirmLabel = '';
+  let confirmBtnClass = 'btn-secondary';
+
+  if (action === 'apply') {
+    msg = `${label}(${count}건)을${hasHwp ? ` [${modeLabel}] 방식으로 한글에` : ''} 한 번에 반영할까요?`;
+    confirmLabel = `${count}건 반영`;
+    confirmBtnClass = 'btn-success';
+  } else if (action === 'undo') {
+    msg = `${label}(${count}건)을 한 번에 되돌리고${hasHwp ? ' 한글 문서에 적용할까요?' : ' 대기 목록으로 복구할까요?'}`;
+    confirmLabel = `${count}건 되돌리기`;
+  } else if (action === 'reopen') {
+    msg = `${label}(${count}건)을 모두 다시 대기 목록으로 열까요?`;
+    confirmLabel = `${count}건 다시 열기`;
+  } else {
+    msg = `${label}(${count}건)을 한 번에 거절할까요?`;
+    confirmLabel = `${count}건 거절`;
+  }
   showInlineConfirm({
     containerId: 'bulkConfirmBar',
     message: msg,
-    confirmLabel: isApply ? `${count}건 반영` : `${count}건 거절`,
-    confirmBtnClass: isApply ? 'btn-success' : 'btn-secondary',
+    confirmLabel,
+    confirmBtnClass,
     onConfirm: () => handleBatchProposalAction(pids, action, label),
   });
 }
@@ -3166,6 +3550,30 @@ function updateTabUI() {
     if (active && btn.id) activeTabId = btn.id;
   });
   $('proposalList')?.setAttribute('aria-labelledby', activeTabId);
+}
+
+function getFocusSummaryLabel(omitWhenAll = false) {
+  const chosen = ALL_FOCUS_IDS.filter((id) => state.focusCategories.has(id));
+  if (!chosen.length || chosen.length === ALL_FOCUS_IDS.length) {
+    return omitWhenAll ? '' : `전체 ${ALL_FOCUS_IDS.length}개 항목`;
+  }
+  if (chosen.length === 1) return `${FOCUS_LABELS[chosen[0]]}만`;
+  return `${FOCUS_LABELS[chosen[0]]} 외 ${chosen.length - 1}개`;
+}
+
+function renderFocusScopeUI() {
+  document.querySelectorAll('#focusChipRow .focus-chip').forEach((btn) => {
+    const id = btn.dataset.focusId;
+    const active = state.focusCategories.has(id);
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  const sumEl = $('focusScopeSummary');
+  if (sumEl) sumEl.textContent = getFocusSummaryLabel(false);
+  const allBtn = $('focusSelectAllBtn');
+  if (allBtn) {
+    allBtn.classList.toggle('hidden', state.focusCategories.size === ALL_FOCUS_IDS.length);
+  }
 }
 
 function updatePresetUI() {
@@ -3517,11 +3925,23 @@ document.querySelectorAll('.preset-chip[data-prompt]').forEach((btn) => {
     const current = input.value.trim();
     const nextPrompt = btn.dataset.prompt;
     const presetId = btn.dataset.preset || '';
+    const presetFocus = String(btn.dataset.focus || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((id) => ALL_FOCUS_IDS.includes(id));
 
     const applyPreset = (mode) => {
       input.value = mode === 'append' && current ? `${current}\n${nextPrompt}` : nextPrompt;
       state.activePresetId = presetId;
       state.lastPresetPrompt = nextPrompt;
+      if (presetFocus.length) {
+        if (mode === 'append') {
+          for (const id of presetFocus) state.focusCategories.add(id);
+        } else {
+          state.focusCategories = new Set(presetFocus);
+        }
+        renderFocusScopeUI();
+      }
       updatePresetUI();
       input.focus();
     };
@@ -3550,6 +3970,31 @@ $('instructionInput').addEventListener('input', (e) => {
   }
 });
 
+// 검토 포함 항목 개별 토글 및 전체 선택
+$('focusChipRow')?.addEventListener('click', (e) => {
+  const chip = e.target.closest('.focus-chip');
+  if (!chip) return;
+  const id = chip.dataset.focusId;
+  if (!ALL_FOCUS_IDS.includes(id)) return;
+  if (state.focusCategories.has(id)) {
+    if (state.focusCategories.size <= 1) {
+      showAlert('최소 1개 이상의 검토 항목을 선택해 주세요.', 'info', 2500);
+      return;
+    }
+    state.focusCategories.delete(id);
+  } else {
+    state.focusCategories.add(id);
+  }
+  renderFocusScopeUI();
+  renderComposerCollapse();
+});
+
+$('focusSelectAllBtn')?.addEventListener('click', () => {
+  state.focusCategories = new Set(ALL_FOCUS_IDS);
+  renderFocusScopeUI();
+  renderComposerCollapse();
+});
+
 $('instructionInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
     e.preventDefault();
@@ -3571,7 +4016,7 @@ $('filterTabs').addEventListener('click', (e) => {
   }
   hideAllInlineConfirms();
   state.filter = tab.dataset.filter;
-  state.categoryFilter = 'all';
+  state.categoryFilters.clear();
   state.focusedCardIndex = -1;
   updateTabUI();
   renderProposals();
@@ -3695,7 +4140,7 @@ $('proposalList').addEventListener('click', async (e) => {
   if (groupActBtn) {
     const pids = String(groupActBtn.dataset.pids || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
     const action = groupActBtn.dataset.action;
-    if (pids.length && (action === 'apply' || action === 'reject')) {
+    if (pids.length && ['apply', 'reject', 'undo', 'reopen'].includes(action)) {
       await confirmOrRunBatch(pids, action, `동일 패턴 ${pids.length}건`);
     }
     return;
@@ -3955,7 +4400,13 @@ $('categoryFilterRow')?.addEventListener('click', (e) => {
   const chip = e.target.closest('.cat-chip');
   if (!chip) return;
   const nextCat = chip.dataset.cat || 'all';
-  state.categoryFilter = state.categoryFilter === nextCat && nextCat !== 'all' ? 'all' : nextCat;
+  if (nextCat === 'all') {
+    state.categoryFilters.clear();
+  } else if (state.categoryFilters.has(nextCat)) {
+    state.categoryFilters.delete(nextCat);
+  } else {
+    state.categoryFilters.add(nextCat);
+  }
   state.focusedCardIndex = -1;
   renderProposals();
   $('mainScroll')?.scrollTo({ top: 0, behavior: 'auto' });
@@ -4054,50 +4505,156 @@ $('saveDockBtn').addEventListener('click', async () => {
   }
 });
 
+// AI 연결 프로바이더 · 모델 · 추론 강도 선택 이벤트
+$('aiProviderToggle')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.provider-btn');
+  if (!btn) return;
+  const nextProvider = btn.dataset.provider;
+  if (!nextProvider || nextProvider === state.settingsDraftProvider) return;
+  captureCurrentSettingsDraft();
+  state.settingsDraftProvider = nextProvider;
+  renderAiSettingsPanel({ forceValues: true });
+});
+
+async function persistAiModelEffortDraft() {
+  const { provider, model, effort } = getSelectedSettingsFormValues();
+  try {
+    const res = await api('/api/sidebar/ai-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, model, effort }),
+    });
+    if (res.aiSettings) state.aiSettings = res.aiSettings;
+    if (res.codex) state.codex = res.codex;
+  } catch {
+    // 구버전 서버 실행 중이거나 일시 오류 시 현재 세션 드래프트 유지
+  }
+}
+
+$('aiModelSelect')?.addEventListener('change', () => {
+  const modelSel = $('aiModelSelect');
+  const customRow = $('customModelRow');
+  const customInput = $('codexModelInput');
+  const isCustom = modelSel.value === '__custom__';
+  customRow?.classList.toggle('hidden', !isCustom);
+  captureCurrentSettingsDraft();
+  renderAiSettingsPanel({ forceValues: false });
+  if (isCustom) {
+    customInput?.focus();
+  } else {
+    persistAiModelEffortDraft();
+  }
+});
+
+$('codexModelInput')?.addEventListener('input', () => {
+  captureCurrentSettingsDraft();
+});
+$('codexModelInput')?.addEventListener('change', () => {
+  captureCurrentSettingsDraft();
+  persistAiModelEffortDraft();
+});
+
+$('codexEffortSelect')?.addEventListener('change', () => {
+  captureCurrentSettingsDraft();
+  persistAiModelEffortDraft();
+});
+
+async function switchAiProvider({ provider, model, effort, source = 'settings' } = {}) {
+  const prevProvider = getActiveProviderId();
+  const targetInfo = getProviderInfo(provider);
+  const restartBtn = $('codexRestartBtn');
+  const composerSel = $('composerProviderSelect');
+  if (restartBtn) {
+    restartBtn.disabled = true;
+    restartBtn.textContent = provider !== prevProvider ? '전환 중...' : '재시작 중...';
+  }
+  if (composerSel) composerSel.disabled = true;
+  try {
+    const body = { provider };
+    if (model !== undefined) body.model = model;
+    if (effort !== undefined) body.effort = effort;
+    const res = await api('/api/sidebar/codex/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    state.codex = res.codex;
+    if (res.aiSettings) state.aiSettings = res.aiSettings;
+    state.settingsDraftProvider = res.codex?.provider || provider;
+    delete state.settingsDraftProfiles[state.settingsDraftProvider];
+    renderHeader();
+    renderAiSettingsPanel({ forceValues: true });
+    const verb = provider !== prevProvider ? `${targetInfo.label}로 AI 연결을 전환했습니다.` : `${targetInfo.label} 실행기를 재시작했습니다.`;
+    showAlert(verb, 'success', 3200);
+    // 새 프로바이더의 모델 목록(codex debug models / agy models)이 보고되면 빠르게 반영되도록 2.5초 뒤 한 번 갱신
+    if (source === 'composer' || provider !== prevProvider) {
+      setTimeout(() => { pollState({ background: true }); }, 2500);
+    }
+  } catch (e) {
+    if (composerSel) composerSel.value = prevProvider;
+    showAlert(e.message, 'error');
+  } finally {
+    if (restartBtn) restartBtn.disabled = false;
+    renderHeader();
+    renderAiSettingsPanel({ forceValues: false });
+  }
+}
+
+$('composerProviderSelect')?.addEventListener('change', async (e) => {
+  const nextProvider = e.target.value;
+  if (!nextProvider || nextProvider === getActiveProviderId()) return;
+  if (isRequestRunning()) {
+    e.target.value = getActiveProviderId();
+    showAlert('진행 중인 AI 검토가 끝난 뒤 AI 연결을 전환해 주세요.', 'info');
+    return;
+  }
+  await switchAiProvider({ provider: nextProvider, source: 'composer' });
+});
+
 $('codexCheckBtn').addEventListener('click', async () => {
   const btn = $('codexCheckBtn');
   btn.disabled = true;
   btn.textContent = '점검 중...';
   try {
-    const model = $('codexModelInput').value.trim();
-    const effort = $('codexEffortSelect').value;
+    const { provider, model, effort } = getSelectedSettingsFormValues();
+    const info = getProviderInfo(provider);
     const res = await api('/api/sidebar/codex/check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, effort }),
+      body: JSON.stringify({ provider, model, effort }),
     });
     state.codex = res.codex;
     renderHeader();
-    showAlert('AI 엔진 연결이 정상입니다.', 'success');
+    showAlert(`${info.label} 연결이 정상입니다.`, 'success');
   } catch (e) {
-    showAlert(`AI 엔진 점검 실패: ${e.message}`, 'error');
+    const info = getProviderInfo(state.settingsDraftProvider || getActiveProviderId());
+    showAlert(`${info.label} 점검 실패: ${e.message}`, 'error');
+    pollState().catch(() => {});
   } finally {
     btn.disabled = false;
     btn.textContent = '연결 점검';
   }
 });
 
-$('codexRestartBtn').addEventListener('click', async () => {
-  const btn = $('codexRestartBtn');
-  btn.disabled = true;
-  btn.textContent = '재시작 중...';
-  try {
-    const model = $('codexModelInput').value.trim();
-    const effort = $('codexEffortSelect').value;
-    const res = await api('/api/sidebar/codex/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, effort }),
+$('codexRestartBtn').addEventListener('click', () => {
+  const { provider, model, effort } = getSelectedSettingsFormValues();
+  const isSwitch = provider !== getActiveProviderId();
+  const info = getProviderInfo(provider);
+  const run = () => switchAiProvider({ provider, model, effort, source: 'settings' });
+  if (isRequestRunning()) {
+    showInlineConfirm({
+      containerId: 'codexStopConfirm',
+      message: isSwitch
+        ? `진행 중인 AI 검토가 중단되고 ${info.label}로 전환됩니다. 계속할까요?`
+        : '진행 중인 AI 검토가 중단됩니다. 실행기를 재시작할까요?',
+      confirmLabel: isSwitch ? `${info.shortLabel}로 전환` : '재시작',
+      confirmBtnClass: 'btn-danger-ghost',
+      danger: true,
+      onConfirm: run,
     });
-    state.codex = res.codex;
-    renderHeader();
-    showAlert('AI 엔진을 재시작했습니다.', 'success');
-  } catch (e) {
-    showAlert(e.message, 'error');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '실행기 재시작';
+    return;
   }
+  run();
 });
 
 async function executeCodexStop() {
@@ -4107,8 +4664,10 @@ async function executeCodexStop() {
   try {
     const res = await api('/api/sidebar/codex/stop', { method: 'POST' });
     state.codex = res.codex;
+    if (res.aiSettings) state.aiSettings = res.aiSettings;
     renderHeader();
-    showAlert('AI 엔진을 중지했습니다.', 'info');
+    renderAiSettingsPanel({ forceValues: false });
+    showAlert('AI 실행기를 중지했습니다.', 'info');
   } catch (e) {
     showAlert(e.message, 'error');
   } finally {
@@ -4274,4 +4833,5 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 loadPrefs();
+renderFocusScopeUI();
 pollState();

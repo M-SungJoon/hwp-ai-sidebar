@@ -1,6 +1,6 @@
 # 한글 AI 검토 사이드바 (`hwp-ai-sidebar`)
 
-한컴오피스 한글(2018 · 2020 · 2022 · 2024) 창 옆에 자동으로 도킹되어, **내 ChatGPT 구독(Codex + MCP v3)**으로 현재 열린 문서를 검토하고 수정 제안을 확인한 뒤 **원하는 항목만 선택 반영**하는 개인·사내 업무용 도구입니다.
+한컴오피스 한글(2018 · 2020 · 2022 · 2024) 창 옆에 자동으로 도킹되어, **내 구독 AI(Codex · Claude Code · Gemini Antigravity + MCP v3)**로 현재 열린 문서를 검토하고 수정 제안을 확인한 뒤 **원하는 항목만 선택 반영**하는 개인·사내 업무용 도구입니다.
 
 > 이 프로젝트는 [hwpx-cowork](https://github.com/nagmint12/hwpxcowork)(Copyright 2026 nagmint12, Apache License 2.0)의 HWPX 엔진(`engine/`), MCP v3 서버(`server/`), 개인 AI 실행기(`scripts/ai-worker.mjs`)를 바탕으로 구축되었습니다. 상세 고지는 [`NOTICE.md`](NOTICE.md)를 참고하세요.
 
@@ -18,10 +18,10 @@
 ## 사전 준비
 
 1. **Node.js 22 이상** 설치
-2. **Codex CLI 로그인** (ChatGPT 구독 계정, 별도 API 키 불필요):
-   ```powershell
-   codex login
-   ```
+2. **사용할 AI CLI 중 하나 이상 로그인** (별도 API 키 불필요, 사이드바에서 언제든 전환 가능):
+   - **Codex (ChatGPT 구독)**: `codex login`
+   - **Claude (Claude 구독)**: `claude auth login`
+   - **Gemini (Antigravity)**: `agy` 실행 후 Google 계정 로그인
 3. **(선택, 권장) 한글 파일접근 보안 모듈 등록**:
    - 한컴디벨로퍼의 `FilePathCheckerModuleExample.dll`을 사내/개인 PC에 두고 사이드바 우측 상단 `⚙ 설정 → 한글 파일접근 보안 모듈`에서 경로를 한 번 등록하면, 문서 불러오기/적용 시 한글 보안 승인 팝업 없이 바로 동작합니다.
 

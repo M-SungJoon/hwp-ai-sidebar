@@ -42,6 +42,127 @@
         </div>
       </div>
 
+      <!-- 도움말 드로어 (상단 아이콘 바로 하단) -->
+      <section class="drawer header-drawer hidden" id="helpDrawer" aria-label="사용 안내 및 백업 도움말">
+        <div class="drawer-header">
+          <strong>사용 안내 · 백업 및 복구</strong>
+          <button type="button" class="icon-btn" id="closeHelpBtn" aria-label="사용 안내 닫기">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="drawer-body help-body">
+          <div class="help-item">
+            <div class="setting-title">한글 반영 방식 차이</div>
+            <p class="help-text"><strong>본문 교체</strong>는 현재 한글 창을 유지한 채 본문을 바꾸며 한글에서 <code>Ctrl+Z</code>로 바로 되돌릴 수 있습니다. <strong>파일 다시 열기</strong>는 쪽·여백·서식을 100% 보존하며, <code>.hwp</code> 원본은 건드리지 않고 옆에 <code>_AI반영_*.hwpx</code>로 새로 저장해 엽니다.</p>
+          </div>
+          <div class="help-item">
+            <div class="setting-title">원본 자동 백업 및 복구</div>
+            <p class="help-text">한글에 처음 반영하기 직전, 원본 파일이 프로그램 폴더 내 <code>data/backups/</code>에 날짜·시각과 함께 자동 복사됩니다. 문제가 생기면 백업 파일을 한글에서 다시 열어 복구할 수 있습니다.</p>
+          </div>
+          <div class="help-item">
+            <div class="setting-title">한글 연결이 안 되거나 보안 팝업이 뜰 때</div>
+            <p class="help-text">한글과 사이드바가 같은 권한(둘 다 일반 또는 둘 다 관리자)으로 실행되어야 연결됩니다. 파일 접근 승인창을 끄려면 우측 상단 설정에서 한컴 보안 모듈 DLL 경로를 한 번 등록하세요.</p>
+          </div>
+          <div class="help-item">
+            <div class="setting-title">단축키</div>
+            <p class="help-text"><code>/</code> 제안 검색 · <code>J</code>/<code>K</code> 카드 이동 · <code>X</code> 체크 선택 · <code>Enter</code> 한글 위치 보기 · <code>Ctrl+Enter</code> 검토 요청/수정 저장 · <code>Esc</code> 닫기</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 설정/Codex 드로어 (상단 아이콘 바로 하단) -->
+      <section class="drawer header-drawer hidden" id="settingsDrawer" aria-label="AI 엔진, 도킹, 한글 설정">
+        <div class="drawer-header">
+          <strong>AI 엔진 · 도킹 · 한글 설정</strong>
+          <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="설정 닫기">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="drawer-body">
+          <div class="setting-group">
+            <div class="setting-title-row">
+              <div class="setting-title">AI 연결 실행기</div>
+              <span class="ai-active-badge" id="aiActiveBadge">Codex</span>
+            </div>
+            <div class="provider-toggle" id="aiProviderToggle" role="radiogroup" aria-label="AI 연결 선택">
+              <button type="button" class="provider-btn active" role="radio" aria-checked="true" data-provider="codex">Codex</button>
+              <button type="button" class="provider-btn" role="radio" aria-checked="false" data-provider="claude-code">Claude</button>
+              <button type="button" class="provider-btn" role="radio" aria-checked="false" data-provider="antigravity">Gemini (AGY)</button>
+            </div>
+            <div class="hint provider-hint" id="aiProviderHint">ChatGPT 구독 계정 (codex login · API 키 미사용)</div>
+            <div class="form-row ai-model-row">
+              <label class="sr-only" for="aiModelSelect">모델 선택</label>
+              <select id="aiModelSelect" aria-label="모델 선택">
+                <option value="">모델: 기본 (자동)</option>
+                <option value="__custom__">직접 입력...</option>
+              </select>
+              <label class="sr-only" for="codexEffortSelect">추론 강도</label>
+              <select id="codexEffortSelect" aria-label="추론 강도">
+                <option value="">추론: 기본</option>
+                <option value="low">추론: 낮음</option>
+                <option value="medium" selected>추론: 보통</option>
+                <option value="high">추론: 높음</option>
+                <option value="xhigh">추론: 매우 높음</option>
+                <option value="max">추론: 최대</option>
+              </select>
+            </div>
+            <div class="form-row hidden" id="customModelRow">
+              <label class="sr-only" for="codexModelInput">모델 ID 직접 입력</label>
+              <input type="text" id="codexModelInput" placeholder="모델 ID 직접 입력 (비워두면 기본 모델)" />
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-secondary" id="codexCheckBtn">연결 점검</button>
+              <button type="button" class="btn btn-sm btn-primary" id="codexRestartBtn">실행기 재시작</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="codexStopBtn">중지</button>
+            </div>
+            <div class="inline-confirm hidden" id="codexStopConfirm" role="region" aria-label="실행기 작업 확인"></div>
+            <pre class="log-box" id="codexLogBox">로그 없음</pre>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-title">사이드바 도킹</div>
+            <div class="form-row dock-form-row">
+              <label class="sr-only" for="dockSideSelect">도킹 위치</label>
+              <select id="dockSideSelect">
+                <option value="right">한글 오른쪽에 붙이기</option>
+                <option value="left">한글 왼쪽에 붙이기</option>
+              </select>
+              <div class="input-unit-wrap">
+                <label class="sr-only" for="dockWidthInput">사이드바 폭 (픽셀)</label>
+                <input type="number" id="dockWidthInput" min="340" max="720" step="20" value="440" />
+                <span class="input-unit" aria-hidden="true">px</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" id="saveDockBtn">적용</button>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-title">문서 불러오기 옵션</div>
+            <div class="setting-sync-row">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="saveFirstCheck" />
+                <span>불러오기 전 자동 저장</span>
+              </label>
+              <div class="sync-right">
+                <button type="button" class="link-btn" id="settingsRefreshHwpBtn">창 다시 찾기</button>
+                <span class="sep" aria-hidden="true">·</span>
+                <button type="button" class="link-btn" id="settingsManualFileBtn">.hwpx 직접 열기</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-group">
+            <div class="setting-title">한글 파일접근 보안 모듈</div>
+            <div class="hint" id="securityModuleHint">상태 확인 중...</div>
+            <div class="form-row">
+              <label class="sr-only" for="secDllInput">보안 모듈 DLL 전체 경로</label>
+              <input type="text" id="secDllInput" placeholder="FilePathCheckerModuleExample.dll 전체 경로" />
+              <button type="button" class="btn btn-sm btn-secondary" id="registerDllBtn">등록</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- 연결된 한글 문서 바 -->
       <div class="doc-bar">
         <div class="doc-info">
@@ -107,108 +228,6 @@
         </div>
       </div>
     </header>
-
-    <!-- 도움말 드로어 -->
-    <section class="drawer hidden" id="helpDrawer" aria-label="사용 안내 및 백업 도움말">
-      <div class="drawer-header">
-        <strong>사용 안내 · 백업 및 복구</strong>
-        <button type="button" class="icon-btn" id="closeHelpBtn" aria-label="사용 안내 닫기">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div class="drawer-body help-body">
-        <div class="help-item">
-          <div class="setting-title">한글 반영 방식 차이</div>
-          <p class="help-text"><strong>본문 교체</strong>는 현재 한글 창을 유지한 채 본문을 바꾸며 한글에서 <code>Ctrl+Z</code>로 바로 되돌릴 수 있습니다. <strong>파일 다시 열기</strong>는 쪽·여백·서식을 100% 보존하며, <code>.hwp</code> 원본은 건드리지 않고 옆에 <code>_AI반영_*.hwpx</code>로 새로 저장해 엽니다.</p>
-        </div>
-        <div class="help-item">
-          <div class="setting-title">원본 자동 백업 및 복구</div>
-          <p class="help-text">한글에 처음 반영하기 직전, 원본 파일이 프로그램 폴더 내 <code>data/backups/</code>에 날짜·시각과 함께 자동 복사됩니다. 문제가 생기면 백업 파일을 한글에서 다시 열어 복구할 수 있습니다.</p>
-        </div>
-        <div class="help-item">
-          <div class="setting-title">한글 연결이 안 되거나 보안 팝업이 뜰 때</div>
-          <p class="help-text">한글과 사이드바가 같은 권한(둘 다 일반 또는 둘 다 관리자)으로 실행되어야 연결됩니다. 파일 접근 승인창을 끄려면 우측 상단 설정에서 한컴 보안 모듈 DLL 경로를 한 번 등록하세요.</p>
-        </div>
-        <div class="help-item">
-          <div class="setting-title">단축키</div>
-          <p class="help-text"><code>/</code> 제안 검색 · <code>J</code>/<code>K</code> 카드 이동 · <code>X</code> 체크 선택 · <code>Enter</code> 한글 위치 보기 · <code>Ctrl+Enter</code> 검토 요청/수정 저장 · <code>Esc</code> 닫기</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- 설정/Codex 드로어 -->
-    <section class="drawer hidden" id="settingsDrawer" aria-label="AI 엔진, 도킹, 한글 설정">
-      <div class="drawer-header">
-        <strong>AI 엔진 · 도킹 · 한글 설정</strong>
-        <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="설정 닫기">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div class="drawer-body">
-        <div class="setting-group">
-          <div class="setting-title">Codex (ChatGPT 구독) 실행기</div>
-          <div class="form-row">
-            <label class="sr-only" for="codexModelInput">모델 ID</label>
-            <input type="text" id="codexModelInput" placeholder="모델 ID (비워두면 기본 모델)" />
-            <label class="sr-only" for="codexEffortSelect">추론 강도</label>
-            <select id="codexEffortSelect">
-              <option value="low">추론: 낮음</option>
-              <option value="medium" selected>추론: 보통</option>
-              <option value="high">추론: 높음</option>
-            </select>
-          </div>
-          <div class="btn-row">
-            <button type="button" class="btn btn-sm btn-secondary" id="codexCheckBtn">연결 점검</button>
-            <button type="button" class="btn btn-sm btn-primary" id="codexRestartBtn">실행기 재시작</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="codexStopBtn">중지</button>
-          </div>
-          <div class="inline-confirm hidden" id="codexStopConfirm" role="region" aria-label="실행기 중지 확인"></div>
-          <pre class="log-box" id="codexLogBox">로그 없음</pre>
-        </div>
-
-        <div class="setting-group">
-          <div class="setting-title">사이드바 도킹</div>
-          <div class="form-row dock-form-row">
-            <label class="sr-only" for="dockSideSelect">도킹 위치</label>
-            <select id="dockSideSelect">
-              <option value="right">한글 오른쪽에 붙이기</option>
-              <option value="left">한글 왼쪽에 붙이기</option>
-            </select>
-            <div class="input-unit-wrap">
-              <label class="sr-only" for="dockWidthInput">사이드바 폭 (픽셀)</label>
-              <input type="number" id="dockWidthInput" min="340" max="720" step="20" value="440" />
-              <span class="input-unit" aria-hidden="true">px</span>
-            </div>
-            <button type="button" class="btn btn-sm btn-secondary" id="saveDockBtn">적용</button>
-          </div>
-        </div>
-
-        <div class="setting-group">
-          <div class="setting-title">문서 불러오기 옵션</div>
-          <div class="setting-sync-row">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="saveFirstCheck" />
-              <span>불러오기 전 자동 저장</span>
-            </label>
-            <div class="sync-right">
-              <button type="button" class="link-btn" id="settingsRefreshHwpBtn">창 다시 찾기</button>
-              <span class="sep" aria-hidden="true">·</span>
-              <button type="button" class="link-btn" id="settingsManualFileBtn">.hwpx 직접 열기</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="setting-group">
-          <div class="setting-title">한글 파일접근 보안 모듈</div>
-          <div class="hint" id="securityModuleHint">상태 확인 중...</div>
-          <div class="form-row">
-            <label class="sr-only" for="secDllInput">보안 모듈 DLL 전체 경로</label>
-            <input type="text" id="secDllInput" placeholder="FilePathCheckerModuleExample.dll 전체 경로" />
-            <button type="button" class="btn btn-sm btn-secondary" id="registerDllBtn">등록</button>
-          </div>
-        </div>
-      </div>
-    </section>
 
     <!-- 표기·문법 예외 규칙 드로어 -->
     <section class="drawer hidden" id="exceptionsDrawer" aria-label="표기 및 문법 예외 규칙 관리">
@@ -338,11 +357,27 @@
           </div>
 
           <div class="preset-row" role="group" aria-label="자주 쓰는 검토 유형">
-            <button type="button" class="preset-chip" aria-pressed="false" data-preset="compare" data-prompt="첨부된 참고 자료와 한글 문서의 내용(수치, 날짜, 고유명사, 사실관계, 누락·불일치 항목)을 항목별로 대조 검토해 주세요. 어긋나거나 누락된 부분은 수정 제안으로 만들어 주고, 확인이 필요한 사항은 메모로 남겨 주세요.">자료 대조</button>
-            <button type="button" class="preset-chip" aria-pressed="false" data-preset="typo" data-prompt="문서 전체의 오탈자, 띄어쓰기, 어색한 표현을 찾아 교정 제안을 만들어 주세요. 원문 의미와 전문 용어는 유지하세요.">오탈자·문체</button>
-            <button type="button" class="preset-chip" aria-pressed="false" data-preset="concise" data-prompt="문서의 논리 흐름, 중복 표현, 불명확한 문장을 검토해 간결하고 명확하게 다듬는 제안을 만들어 주세요.">논리·간결화</button>
-            <button type="button" class="preset-chip" aria-pressed="false" data-preset="numbers" data-prompt="본문과 표에 나오는 수치, 단위, 날짜, 용어 표기의 일관성을 점검하고 어긋난 부분을 수정 제안해 주세요.">표·수치 점검</button>
-            <button type="button" class="preset-chip" aria-pressed="false" data-preset="formal" data-prompt="공문서·보고서 격식에 맞게 어조와 서술어를 통일하고, 핵심 메시지가 돋보이도록 수정 제안을 만들어 주세요.">공문서 격식</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="all" data-focus="numbers,sentence,word,symbol,spacing" data-prompt="문서 전체를 종합 검토해 주세요. 본문과 표의 수치·계산·날짜 오류, 용어·오탈자, 기호·단위 표기, 띄어쓰기와 어색한 문장을 빠짐없이 점검하고 수정 제안을 만들어 주세요.">전체 점검</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="numbers" data-focus="numbers" data-prompt="본문과 표에 나오는 수치, 합계·계산값, 날짜·시간, 기준 초과 판정의 정확성과 상호 일관성만 집중 점검해 주세요. 단순 띄어쓰기·기호·단위 표기·오탈자·문체는 건드리지 마세요.">표·수치 점검</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="compare" data-focus="numbers,sentence,word" data-prompt="첨부된 참고 자료와 한글 문서의 내용(수치, 날짜, 고유명사, 사실관계, 누락·불일치 항목)을 항목별로 대조 검토해 주세요. 어긋나거나 누락된 부분은 수정 제안으로 만들어 주고, 확인이 필요한 사항은 메모로 남겨 주세요.">자료 대조</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="typo" data-focus="word,spacing" data-prompt="문서 전체의 오탈자, 띄어쓰기, 잘못된 조사·표현을 찾아 교정 제안을 만들어 주세요. 원문 의미와 수치·전문 용어는 유지하세요.">오탈자·문체</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="concise" data-focus="sentence" data-prompt="문서의 논리 흐름, 중복 표현, 불명확한 문장을 검토해 간결하고 명확하게 다듬는 제안을 만들어 주세요.">논리·간결화</button>
+            <button type="button" class="preset-chip" aria-pressed="false" data-preset="formal" data-focus="sentence,word" data-prompt="공문서·보고서 격식에 맞게 어조와 서술어를 통일하고, 핵심 메시지가 돋보이도록 수정 제안을 만들어 주세요.">공문서 격식</button>
+          </div>
+
+          <div class="focus-scope-box" id="focusScopeBox" role="group" aria-label="검토 포함 항목 선택">
+            <div class="focus-scope-head">
+              <span class="focus-scope-title">검토 포함 항목</span>
+              <span class="focus-scope-summary" id="focusScopeSummary">전체 5개 항목</span>
+              <button type="button" class="link-btn" id="focusSelectAllBtn">전체 선택</button>
+            </div>
+            <div class="focus-chip-row" id="focusChipRow">
+              <button type="button" class="focus-chip active" data-focus-id="numbers" aria-pressed="true">수치·표 계산</button>
+              <button type="button" class="focus-chip active" data-focus-id="sentence" aria-pressed="true">문장·논리</button>
+              <button type="button" class="focus-chip active" data-focus-id="word" aria-pressed="true">용어·오탈자</button>
+              <button type="button" class="focus-chip active" data-focus-id="symbol" aria-pressed="true">기호·단위</button>
+              <button type="button" class="focus-chip active" data-focus-id="spacing" aria-pressed="true">띄어쓰기·문법</button>
+            </div>
           </div>
 
           <div class="inline-confirm hidden" id="presetConflictBar" role="region" aria-label="작성 중인 지시문 덮어쓰기 확인"></div>
@@ -370,6 +405,12 @@
           </div>
           <div class="inline-hint hidden" id="reviewReasonHint"></div>
           <div class="prompt-footer">
+            <label class="sr-only" for="composerProviderSelect">AI 연결 선택</label>
+            <select id="composerProviderSelect" class="composer-provider-select" title="사용할 AI 연결 선택">
+              <option value="codex">Codex</option>
+              <option value="claude-code">Claude</option>
+              <option value="antigravity">Gemini (AGY)</option>
+            </select>
             <button type="button" class="btn btn-primary flex-1" id="reviewBtn" disabled>AI 검토 요청</button>
           </div>
         </div>
@@ -404,16 +445,16 @@
         </div>
       </section>
 
-      <!-- 요청 요약 / 오류 배너 -->
-      <section class="card summary-card hidden" id="summaryCard">
+      <!-- AI 검토 오류 배너 -->
+      <section class="card summary-card is-error hidden" id="summaryCard" role="alert">
         <div class="summary-head">
-          <div class="summary-title" id="summaryTitle">AI 검토 요약</div>
-          <button type="button" class="icon-btn icon-btn-sm" id="closeSummaryBtn" aria-label="검토 요약 닫기">
+          <div class="summary-title" id="summaryTitle">AI 검토 실패</div>
+          <button type="button" class="icon-btn icon-btn-sm" id="closeSummaryBtn" aria-label="오류 알림 닫기">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
           </button>
         </div>
         <div class="summary-text" id="summaryText"></div>
-        <div class="summary-actions hidden" id="summaryErrorActions">
+        <div class="summary-actions" id="summaryErrorActions">
           <button type="button" class="btn btn-xs btn-secondary" id="retryReviewBtn">같은 내용으로 다시 요청</button>
         </div>
       </section>
@@ -432,6 +473,10 @@
               <button type="button" class="btn btn-xs btn-success" id="applyAllBtn">모두 반영</button>
               <button type="button" class="btn btn-xs btn-ghost" id="rejectAllBtn">모두 거절</button>
             </div>
+            <div class="bulk-actions hidden" id="selectionActionBar" role="region" aria-label="선택한 제안 일괄 작업">
+              <button type="button" class="btn btn-xs btn-success" id="applySelectedBtn">선택 반영</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="rejectSelectedBtn">선택 거절</button>
+            </div>
             <div class="bulk-actions hidden" id="memoBulkActions">
               <button type="button" class="btn btn-xs btn-danger-ghost" id="deleteAllMemosBtn">메모 모두 삭제</button>
             </div>
@@ -444,11 +489,15 @@
                 <input type="checkbox" id="selectAllVisibleCb" />
                 <span>전체 선택</span>
               </label>
-              <button type="button" class="btn btn-xs btn-secondary group-toggle-btn hidden" id="groupDuplicatesBtn" aria-pressed="true" title="동일한 수정 제안을 하나의 카드로 묶어 표시합니다">묶음</button>
-              <button type="button" class="btn btn-xs btn-secondary" id="openExceptionsBtn" aria-expanded="false" aria-controls="exceptionsDrawer" title="표기·문법 예외 규칙 관리">예외 <span id="toolbarExceptionCount">0</span></button>
-              <button type="button" class="icon-btn icon-btn-toolbar" id="toggleSearchBtn" aria-label="제안 검색 열기 또는 닫기" aria-expanded="false" aria-controls="proposalSearchWrap" title="제안 검색 (/)">
+              <button type="button" class="btn btn-xs tool-btn group-toggle-btn hidden" id="groupDuplicatesBtn" aria-pressed="true" title="동일한 수정 제안을 하나의 카드로 묶어 표시합니다">묶음</button>
+              <button type="button" class="btn btn-xs tool-btn exceptions-toggle-btn" id="openExceptionsBtn" aria-expanded="false" aria-controls="exceptionsDrawer" title="표기·문법 예외 규칙 관리">예외 <span id="toolbarExceptionCount">0</span></button>
+              <button type="button" class="icon-btn icon-btn-toolbar tool-btn search-toggle-btn" id="toggleSearchBtn" aria-label="제안 검색 열기 또는 닫기" aria-expanded="false" aria-controls="proposalSearchWrap" title="제안 검색 (/)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
               </button>
+              <span class="selection-inline-meta hidden" id="selectionInlineMeta">
+                <strong class="selection-action-count" id="selectionActionCount">0건 선택</strong>
+                <button type="button" class="link-btn selection-clear-link" id="clearSelectedPidsBtn">해제</button>
+              </span>
               <span class="hint proposal-count-info" id="proposalCountInfo"></span>
             </div>
             <div class="proposal-search-wrap hidden" id="proposalSearchWrap">
@@ -458,19 +507,7 @@
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
               </button>
             </div>
-            <div class="cat-filter-row hidden" id="categoryFilterRow" role="group" aria-label="수정 유형별 필터"></div>
-          </div>
-
-          <!-- 체크한 제안 일괄 반영/거절 바 -->
-          <div class="selection-action-bar hidden" id="selectionActionBar" role="region" aria-label="선택한 제안 일괄 작업">
-            <div class="selection-action-left">
-              <strong class="selection-action-count" id="selectionActionCount">0건 선택됨</strong>
-              <button type="button" class="link-btn" id="clearSelectedPidsBtn">선택 해제</button>
-            </div>
-            <div class="selection-action-right">
-              <button type="button" class="btn btn-xs btn-ghost" id="rejectSelectedBtn">선택 거절</button>
-              <button type="button" class="btn btn-xs btn-success" id="applySelectedBtn">선택 반영</button>
-            </div>
+            <div class="cat-filter-row hidden" id="categoryFilterRow" role="group" aria-label="수정 유형별 필터 (복수 선택 가능)"></div>
           </div>
 
           <!-- 인라인 일괄 반영/거절/메모 삭제 확인 바 -->
