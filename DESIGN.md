@@ -60,7 +60,8 @@
 - **Safety & Recovery:**
   - Inline two-step confirmation (`#bulkConfirmBar`, `#attachConfirmBar`, etc.) for bulk actions (`≥ 5` items or destructive operations).
   - Footer-anchored toast (`#alertBox`) with optional 1-click Undo (`되돌리기` / `실행 취소`) for rejections and exception registration.
-- **Redline Diffs & Subtle-Diff Notes:** Inline word/number LCS diff for minor edits; stacked Before/After blocks for heavy rewrites; automatic `.diff-subtle-note` caption for invisible/look-alike Unicode symbols (`～→∼`, `․→·`) and special HWP whitespace.
+- **Category Badges & Filter Strip:** `replace` proposals are auto-classified into `수치·날짜` (`#fef3c7`/`#92400e`), `문장·내용` (`#dbeafe`/`#1e3a8a`), `용어·오탈자` (`#ccfbf1`/`#115e59`), `기호·단위` (`#ede9fe`/`#5b21b6`), `띄어쓰기` (`#e2e8f0`/`#334155`), and non-replace `서식·구조` (`#e0e7ff`/`#3730a3`) — all `≥ 7.0:1` WCAG AAA. Filter chips wrap cleanly inside `.cat-filter-row` so every category stays 1-click reachable on desktop without horizontal scrolling, and `전체 선택` scopes strictly to the active category + search query.
+- **Redline Diffs & Unified Change Notes:** Inline word/number LCS diff for minor edits; stacked Before/After blocks for heavy rewrites; a single unified `.proposal-reason` explanation line in consistent polite Korean (`~했습니다.`) covering both AI reasons and automatic notes for invisible/look-alike Unicode symbols (`～→∼`, `․→·`) and special HWP whitespace.
 - **Keyboard Workflow:** `/` search, `J`/`K` card navigation, `X` toggle checkbox, `Enter` locate in Hangul, `Ctrl+Enter` submit review/save edit, `Esc` dismiss active layer.
 
 ---

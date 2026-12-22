@@ -183,12 +183,14 @@ export async function applyHwpxToHwp({
   if (expectedPath) opts['expected-path'] = expectedPath;
   if (expectedName) opts['expected-name'] = expectedName;
   if (force) opts['force'] = 'true';
-  if (locate && (locate.text || locate.context)) {
+  if (locate && (locate.text || locate.context || locate.anchor)) {
     if (locate.text) opts['locate-text'] = String(locate.text);
     if (locate.context) opts['locate-context'] = String(locate.context);
+    if (locate.anchor) opts['locate-anchor'] = String(locate.anchor);
     if (locate.occurrence > 1) opts['locate-occurrence'] = String(locate.occurrence);
     if (locate.contextOccurrence > 1) opts['locate-context-occurrence'] = String(locate.contextOccurrence);
     if (locate.inContextOccurrence > 1) opts['locate-in-context-occurrence'] = String(locate.inContextOccurrence);
+    if (locate.anchorOccurrence > 1) opts['locate-anchor-occurrence'] = String(locate.anchorOccurrence);
   }
   return runBridge('apply', opts, 60_000);
 }
@@ -196,17 +198,21 @@ export async function applyHwpxToHwp({
 export async function locateTextInHwp({
   text = '',
   context = '',
+  anchor = '',
   occurrence = 1,
   contextOccurrence = 1,
   inContextOccurrence = 1,
+  anchorOccurrence = 1,
   index = 0,
 }) {
   const opts = { index: String(index) };
   if (text) opts.text = String(text);
   if (context) opts.context = String(context);
+  if (anchor) opts.anchor = String(anchor);
   if (occurrence > 1) opts.occurrence = String(occurrence);
   if (contextOccurrence > 1) opts['context-occurrence'] = String(contextOccurrence);
   if (inContextOccurrence > 1) opts['in-context-occurrence'] = String(inContextOccurrence);
+  if (anchorOccurrence > 1) opts['anchor-occurrence'] = String(anchorOccurrence);
   return runBridge('locate', opts, 15_000);
 }
 

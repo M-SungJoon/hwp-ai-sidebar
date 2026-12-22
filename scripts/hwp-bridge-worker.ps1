@@ -830,17 +830,20 @@ namespace HwpAiSidebar
                 bool located = false;
                 string locateText = opts.ContainsKey("locate-text") ? (opts["locate-text"] ?? "").Trim() : "";
                 string locateContext = opts.ContainsKey("locate-context") ? (opts["locate-context"] ?? "").Trim() : "";
+                string locateAnchor = opts.ContainsKey("locate-anchor") ? (opts["locate-anchor"] ?? "").Trim() : "";
                 int locateOcc = 1;
                 int locateCtxOcc = 1;
                 int locateInCtxOcc = 1;
+                int locateAnchorOcc = 1;
                 if (opts.ContainsKey("locate-occurrence")) int.TryParse(opts["locate-occurrence"], out locateOcc);
                 if (opts.ContainsKey("locate-context-occurrence")) int.TryParse(opts["locate-context-occurrence"], out locateCtxOcc);
                 if (opts.ContainsKey("locate-in-context-occurrence")) int.TryParse(opts["locate-in-context-occurrence"], out locateInCtxOcc);
+                if (opts.ContainsKey("locate-anchor-occurrence")) int.TryParse(opts["locate-anchor-occurrence"], out locateAnchorOcc);
 
-                if (!string.IsNullOrEmpty(locateText) || !string.IsNullOrEmpty(locateContext))
+                if (!string.IsNullOrEmpty(locateText) || !string.IsNullOrEmpty(locateContext) || !string.IsNullOrEmpty(locateAnchor))
                 {
                     string matchedNeedle;
-                    located = LocateInHwp(hwp, locateText, locateContext, locateOcc, locateCtxOcc, locateInCtxOcc, true, out matchedNeedle);
+                    located = LocateInHwp(hwp, locateText, locateContext, locateAnchor, locateOcc, locateCtxOcc, locateInCtxOcc, locateAnchorOcc, true, out matchedNeedle);
                 }
                 else if (mode != "reload")
                 {
@@ -914,9 +917,41 @@ namespace HwpAiSidebar
                 }
             }
 
-            // Fallback shorter prefixes/segments in case inline controls (memo anchor, line break, etc.) split the sentence
+            // Split around punctuation where inline HWP controls (e.g. equation objects like ㏈/[mu]㎩, footnotes) frequently sit
+            char[] controlSplits = new char[] { '/', '(', ')', '[', ']' };
+            if (norm.IndexOfAny(controlSplits) >= 0)
+            {
+                var segs = new List<string>(norm.Split(controlSplits, StringSplitOptions.RemoveEmptyEntries));
+                segs.Sort((a, b) => b.Trim().Length.CompareTo(a.Trim().Length));
+                foreach (string seg in segs)
+                {
+                    string s = seg.Trim();
+                    if (s.Length >= 3) add(s);
+                }
+            }
+
+            // Fallback shorter prefixes/segments in case inline controls (memo anchor, equation, line break, etc.) split the sentence
             if (norm.Length > 24) add(norm.Substring(0, 24));
             if (norm.Length > 12) add(norm.Substring(0, 12));
+            if (norm.Length >= 10)
+            {
+                // If an inline control sits near the start (index 0..3), try a middle and tail slice as well
+                int midStart = norm.Length / 3;
+                int midLen = Math.Min(16, norm.Length - midStart);
+                if (midLen >= 4) add(norm.Substring(midStart, midLen));
+                int tailLen = Math.Min(12, norm.Length);
+                if (tailLen >= 4) add(norm.Substring(norm.Length - tailLen, tailLen));
+            }
+            if (norm.Length >= 4 && norm.Length <= 12)
+            {
+                // Short expressions split by an inline control (e.g. "㏈/[mu]㎩2s")
+                int half = norm.Length / 2;
+                if (half >= 2)
+                {
+                    add(norm.Substring(norm.Length - half));
+                    add(norm.Substring(0, half));
+                }
+            }
 
             return list;
         }
@@ -1007,37 +1042,41 @@ namespace HwpAiSidebar
             dynamic hwp,
             string rawNeedle,
             string rawContext,
+            string rawAnchor,
             int occurrence,
             int contextOccurrence,
             int inContextOccurrence,
+            int anchorOccurrence,
             bool focusWindow,
             out string matchedNeedle
         )
         {
             string needle = (rawNeedle ?? "").Trim();
             string context = (rawContext ?? "").Trim();
-            matchedNeedle = !string.IsNullOrEmpty(needle) ? needle : context;
+            string anchor = (rawAnchor ?? "").Trim();
+            matchedNeedle = !string.IsNullOrEmpty(needle) ? needle : (!string.IsNullOrEmpty(context) ? context : anchor);
             int targetOcc = occurrence < 1 ? 1 : occurrence;
             int targetCtxOcc = contextOccurrence < 1 ? 1 : contextOccurrence;
             int targetInCtxOcc = inContextOccurrence < 1 ? 1 : inContextOccurrence;
+            int targetAnchorOcc = anchorOccurrence < 1 ? 1 : anchorOccurrence;
 
             bool found = false;
 
-            // 1) 문맥(context)이 있으면 먼저 정확한 N번째 문맥으로 이동한 뒤, 그 안의 대상 문구를 하이라이트
+            // 1) 문맥(context)이 있으면 먼저 정확한 N번째 문맥(또는 수식·제어를 피한 문맥 조각)으로 이동한 뒤, 그 안의 대상 문구를 하이라이트
             if (!string.IsNullOrEmpty(context) && (string.IsNullOrEmpty(needle) || context.Length > needle.Length))
             {
                 var ctxCandidates = BuildLocateCandidates(context);
                 foreach (string ctxCand in ctxCandidates)
                 {
-                    if (!string.IsNullOrEmpty(needle) && ctxCand.Length <= needle.Length) continue;
+                    if (ctxCand.Length < 3) continue;
                     int steps;
                     if (!FindNthForward(hwp, ctxCand, targetCtxOcc, out steps)) continue;
 
                     found = true;
                     matchedNeedle = ctxCand;
 
-                    // 문맥이 찾아졌으면 그 시작 위치에서 실제 대상 문구(needle)만 정확히 하이라이트
-                    if (!string.IsNullOrEmpty(needle))
+                    // 문맥이 찾아졌으면 그 시작 위치에서 실제 대상 문구(needle)만 정확히 하이라이트 시도
+                    if (!string.IsNullOrEmpty(needle) && ctxCand.Length > needle.Length)
                     {
                         int cSL, cSP, cSPos, cEL, cEP, cEPos, cMode;
                         if (TryGetSelectionRange(hwp, out cSL, out cSP, out cSPos, out cEL, out cEP, out cEPos, out cMode))
@@ -1046,6 +1085,7 @@ namespace HwpAiSidebar
                             var needleCands = BuildLocateCandidates(needle);
                             foreach (string nCand in needleCands)
                             {
+                                if (nCand.Length < 2) continue;
                                 try { hwp.Run("Cancel"); } catch { }
                                 try { hwp.SetPos(cSL, cSP, cSPos); } catch { }
 
@@ -1080,7 +1120,24 @@ namespace HwpAiSidebar
                 }
             }
 
-            // 2) 문맥 탐색이 없거나 실패한 경우, 대상 문구의 정확한 N번째 출현 위치로 이동
+            // 2) 문단 선두 앵커(anchor — 수식·인라인 개체가 끼어 context 매칭이 실패한 경우)로 해당 문단 위치로 이동
+            if (!found && !string.IsNullOrEmpty(anchor))
+            {
+                var anchorCandidates = BuildLocateCandidates(anchor);
+                foreach (string aCand in anchorCandidates)
+                {
+                    if (aCand.Length < 3) continue;
+                    int steps;
+                    if (FindNthForward(hwp, aCand, targetAnchorOcc, out steps))
+                    {
+                        found = true;
+                        matchedNeedle = aCand;
+                        break;
+                    }
+                }
+            }
+
+            // 3) 문맥·앵커 탐색이 없거나 실패한 경우, 대상 문구의 정확한 N번째 출현 위치로 이동
             if (!found && !string.IsNullOrEmpty(needle))
             {
                 var candidates = BuildLocateCandidates(needle);
@@ -1114,15 +1171,18 @@ namespace HwpAiSidebar
         {
             string needle = opts.ContainsKey("text") ? (opts["text"] ?? "").Trim() : "";
             string context = opts.ContainsKey("context") ? (opts["context"] ?? "").Trim() : "";
-            if (string.IsNullOrEmpty(needle) && string.IsNullOrEmpty(context))
+            string anchor = opts.ContainsKey("anchor") ? (opts["anchor"] ?? "").Trim() : "";
+            if (string.IsNullOrEmpty(needle) && string.IsNullOrEmpty(context) && string.IsNullOrEmpty(anchor))
                 throw new ArgumentException("--text <snippet> \uC635\uC158\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");
 
             int occurrence = 1;
             int contextOccurrence = 1;
             int inContextOccurrence = 1;
+            int anchorOccurrence = 1;
             if (opts.ContainsKey("occurrence")) int.TryParse(opts["occurrence"], out occurrence);
             if (opts.ContainsKey("context-occurrence")) int.TryParse(opts["context-occurrence"], out contextOccurrence);
             if (opts.ContainsKey("in-context-occurrence")) int.TryParse(opts["in-context-occurrence"], out inContextOccurrence);
+            if (opts.ContainsKey("anchor-occurrence")) int.TryParse(opts["anchor-occurrence"], out anchorOccurrence);
 
             List<RotHwp> allItems = null;
             try
@@ -1131,7 +1191,7 @@ namespace HwpAiSidebar
                 dynamic hwp = item.Hwp;
 
                 string matchedNeedle;
-                bool found = LocateInHwp(hwp, needle, context, occurrence, contextOccurrence, inContextOccurrence, true, out matchedNeedle);
+                bool found = LocateInHwp(hwp, needle, context, anchor, occurrence, contextOccurrence, inContextOccurrence, anchorOccurrence, true, out matchedNeedle);
 
                 return new Dictionary<string, object>
                 {

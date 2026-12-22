@@ -29,6 +29,61 @@ const TYPE_LABELS = {
   page_layout: '쪽 구성',
 };
 
+const PROPOSAL_CATEGORIES = [
+  { id: 'number', label: '수치·날짜', badgeClass: 'badge-cat-number' },
+  { id: 'sentence', label: '문장·내용', badgeClass: 'badge-cat-sentence' },
+  { id: 'word', label: '용어·오탈자', badgeClass: 'badge-cat-word' },
+  { id: 'symbol', label: '기호·단위', badgeClass: 'badge-cat-symbol' },
+  { id: 'spacing', label: '띄어쓰기', badgeClass: 'badge-cat-spacing' },
+  { id: 'structure', label: '서식·구조', badgeClass: 'badge-cat-structure' },
+];
+const PROPOSAL_CATEGORY_MAP = new Map(PROPOSAL_CATEGORIES.map((c) => [c.id, c]));
+
+function classifyProposalCategory(p) {
+  if (!p) return 'sentence';
+  if (p.type !== 'replace') return 'structure';
+  const a = String(p.find ?? p.original ?? '');
+  const b = String(p.replace ?? '');
+  const aNoSp = a.replace(/\s+/g, '');
+  const bNoSp = b.replace(/\s+/g, '');
+  if (a && b && aNoSp === bNoSp) return 'spacing';
+
+  // 기호·구두점·물결표·가운뎃점 통일 (글자 자체는 동일)
+  const stripSym = (s) => s.replace(/[\s\uFF5E\u223C~\u2024\u0387\u318D\u00B7\u2013\u2014\uFF0D\-.,·•/()[\]]/g, '');
+  if (a && b && stripSym(a) === stripSym(b)) return 'symbol';
+
+  // 단위 표기 통일 (숫자 값은 그대로이거나 ㏈/㎩2s → ㏈ re 1 μ㎩²·s 같은 순수 단위 표현)
+  const UNIT_RE = /(㏈|㎩|㎐|㎑|㎒|㎧|㎹|㎿|㎘|㎞|㎝|㎜|㎡|㎥|μ|µ|dB|Hz|kHz|Pa|m\/s|m²|m³|min|MW|kW)/i;
+  if (UNIT_RE.test(`${a} ${b}`) && Math.max(a.length, b.length) <= 36) {
+    const numsA = (a.match(/\d+(?:[.,]\d+)?/g) || []).map((x) => x.replace(',', '.')).join('|');
+    const numsB = (b.match(/\d+(?:[.,]\d+)?/g) || []).map((x) => x.replace(',', '.')).join('|');
+    const isPureUnitExpr = UNIT_RE.test(a) && UNIT_RE.test(b) && !/^\d+(?:[.,]\d+)?/.test(a.trim()) && !/^\d+(?:[.,]\d+)?/.test(b.trim());
+    if (numsA === numsB || isPureUnitExpr) return 'symbol';
+  }
+
+  // 수치·날짜·시간 값 자체의 수정 (짧은 수치/시간/날짜 표현)
+  const numsA = (a.match(/\d+(?:[.,]\d+)?/g) || []).join('|');
+  const numsB = (b.match(/\d+(?:[.,]\d+)?/g) || []).join('|');
+  if ((numsA || numsB) && numsA !== numsB && Math.max(a.length, b.length) <= 30) {
+    return 'number';
+  }
+
+  // 짧은 단어·전문용어·오탈자 교정 vs 문장·내용 보완
+  if (Math.max(a.length, b.length) <= 22 && !/[.?!다함음임]\s*$/.test(b)) {
+    return 'word';
+  }
+  return 'sentence';
+}
+
+function getProposalBadgeInfo(p) {
+  if (!p) return { label: '문장 수정', badgeClass: 'badge-type' };
+  if (p.type !== 'replace') {
+    return { label: TYPE_LABELS[p.type] || p.type, badgeClass: 'badge-cat-structure' };
+  }
+  const cat = PROPOSAL_CATEGORY_MAP.get(classifyProposalCategory(p));
+  return cat ? { label: cat.label, badgeClass: cat.badgeClass } : { label: '문장 수정', badgeClass: 'badge-type' };
+}
+
 const state = {
   hwp: null,
   session: null,
@@ -46,6 +101,7 @@ const state = {
   selectedPids: new Set(),
   groupLocateCursor: new Map(),
   proposalQuery: '',
+  categoryFilter: 'all',
   searchOpen: false,
   focusedCardIndex: -1,
   selectedAids: new Set(),
@@ -111,6 +167,7 @@ const renderCache = {
   attachListSig: null,
   activitySig: null,
   proposalsSig: null,
+  categoryFilterSig: null,
   instancesSig: null,
   exceptionsSig: null,
 };
@@ -1321,9 +1378,9 @@ function describeSubtleDiff(p) {
   const notes = [];
   const hasSpecialSpace = /[\u00A0\u2000-\u200B\u202F\u205F\u3000]/.test(before) && !/[\u00A0\u2000-\u200B\u202F\u205F\u3000]/.test(after);
   if (hasSpecialSpace) {
-    notes.push('특수 공백(고정폭·전각 공백) 정리');
+    notes.push('특수 공백(고정폭·전각 공백)을 정리했습니다.');
   } else if (before.replace(/\s+/g, '') === after.replace(/\s+/g, '')) {
-    notes.push('띄어쓰기(공백)만 변경');
+    notes.push('띄어쓰기(공백)만 조정했습니다.');
   }
 
   const SYMBOL_NAMES = {
@@ -1341,7 +1398,7 @@ function describeSubtleDiff(p) {
   };
 
   if (before.length <= 3 && after.length <= 3 && SYMBOL_NAMES[before] && SYMBOL_NAMES[after]) {
-    notes.push(`기호 통일: ${SYMBOL_NAMES[before]} → ${SYMBOL_NAMES[after]}`);
+    notes.push(`${SYMBOL_NAMES[before]}를 ${SYMBOL_NAMES[after]}로 통일했습니다.`);
   } else {
     const stripLookalikes = (s) => s
       .replace(/[\uFF5E\u223C~]/g, '~')
@@ -1349,16 +1406,28 @@ function describeSubtleDiff(p) {
       .replace(/[\u2013\u2014\uFF0D-]/g, '-');
     if (stripLookalikes(before) === stripLookalikes(after)) {
       if (/[\uFF5E\u223C~]/.test(before) && before.replace(/[\uFF5E\u223C~]/g, '') === after.replace(/[\uFF5E\u223C~]/g, '')) {
-        notes.push('물결표 기호 통일');
+        notes.push('물결표 기호 표기를 통일했습니다.');
       } else if (/[\u2024\u0387\u318D\u00B7]/.test(before)) {
-        notes.push('가운뎃점(·) 기호 통일');
+        notes.push('가운뎃점(·) 기호 표기를 통일했습니다.');
       } else {
-        notes.push('하이픈·대시 기호 통일');
+        notes.push('하이픈(-) 기호 표기를 통일했습니다.');
       }
     }
   }
 
-  return notes.join(' · ');
+  return notes.join(' ');
+}
+
+function buildProposalExplanation(p, { isNonTextDupReason = false } = {}) {
+  const aiReason = !isNonTextDupReason ? String(p?.reason || '').trim() : '';
+  const subtle = describeSubtleDiff(p);
+  if (!aiReason) return subtle;
+  if (!subtle) return aiReason;
+  // AI 사유에 이미 같은 표기·공백 설명이 들어 있으면 중복 생략
+  if (/(띄어쓰기|공백|물결|가운뎃점|하이픈|기호)/.test(aiReason)) {
+    return aiReason;
+  }
+  return `${aiReason} (${subtle})`;
 }
 
 function isEditableProposal(p) {
@@ -1637,11 +1706,16 @@ function renderSearchBarState() {
 }
 
 // 체크박스 변경 시 전체 innerHTML 재렌더링 없이 선택 상태·포커스만 즉시 동기화
+function matchesProposalCategory(p, cat = state.categoryFilter) {
+  if (!cat || cat === 'all') return true;
+  return classifyProposalCategory(p) === cat;
+}
+
 function syncSelectionDom() {
   const { pending } = updateProposalCounts();
   const query = String(state.proposalQuery || '').trim();
   const visiblePending = state.filter === 'pending'
-    ? pending.filter((p) => matchesProposalQuery(p, query))
+    ? pending.filter((p) => matchesProposalCategory(p) && matchesProposalQuery(p, query))
     : [];
 
   const selectAllWrap = $('selectAllWrap');
@@ -1753,7 +1827,53 @@ function renderProposals() {
   const countInfo = $('proposalCountInfo');
   const filteredMemos = state.filter === 'memos' ? memos.filter((m) => matchesMemoQuery(m, query)) : [];
   const rawList = state.filter === 'pending' ? pending : state.filter === 'applied' ? applied : rejected;
-  const filteredList = state.filter === 'memos' ? [] : rawList.filter((p) => matchesProposalQuery(p, query));
+
+  // 카테고리 필터 칩 바 갱신 (2개 이상의 카테고리가 있을 때만 노출)
+  const catRow = $('categoryFilterRow');
+  if (catRow) {
+    if (state.filter === 'memos' || !rawList.length) {
+      state.categoryFilter = 'all';
+      if (renderCache.categoryFilterSig !== 'hidden') {
+        catRow.classList.add('hidden');
+        catRow.innerHTML = '';
+        renderCache.categoryFilterSig = 'hidden';
+      }
+    } else {
+      const catCounts = {};
+      for (const p of rawList) {
+        const cid = classifyProposalCategory(p);
+        catCounts[cid] = (catCounts[cid] || 0) + 1;
+      }
+      const presentCats = PROPOSAL_CATEGORIES.filter((c) => (catCounts[c.id] || 0) > 0);
+      if (state.categoryFilter !== 'all' && !catCounts[state.categoryFilter]) {
+        state.categoryFilter = 'all';
+      }
+      if (presentCats.length < 2) {
+        if (renderCache.categoryFilterSig !== 'hidden') {
+          catRow.classList.add('hidden');
+          catRow.innerHTML = '';
+          renderCache.categoryFilterSig = 'hidden';
+        }
+      } else {
+        const catSig = JSON.stringify([state.categoryFilter, rawList.length, presentCats.map((c) => [c.id, catCounts[c.id]])]);
+        if (renderCache.categoryFilterSig !== catSig) {
+          renderCache.categoryFilterSig = catSig;
+          catRow.classList.remove('hidden');
+          catRow.innerHTML = [
+            `<button type="button" class="cat-chip ${state.categoryFilter === 'all' ? 'active' : ''}" data-cat="all" aria-pressed="${state.categoryFilter === 'all'}">전체 ${rawList.length}</button>`,
+            ...presentCats.map((c) => {
+              const active = state.categoryFilter === c.id;
+              return `<button type="button" class="cat-chip ${active ? 'active' : ''}" data-cat="${c.id}" aria-pressed="${active}">${escapeHtml(c.label)} ${catCounts[c.id]}</button>`;
+            }),
+          ].join('');
+        }
+      }
+    }
+  }
+
+  const filteredList = state.filter === 'memos'
+    ? []
+    : rawList.filter((p) => matchesProposalCategory(p) && matchesProposalQuery(p, query));
   const useGrouping = state.filter === 'pending' && state.groupDuplicates && !state.editingProposal;
   const displayGrouped = useGrouping ? buildGroupedPendingEntries(filteredList) : null;
 
@@ -1775,11 +1895,13 @@ function renderProposals() {
     if (state.filter === 'memos') {
       countInfo.textContent = query ? `${filteredMemos.length}/${memos.length}건` : `${memos.length}건`;
     } else if (useGrouping && displayGrouped && displayGrouped.dupGroupCount > 0) {
-      countInfo.textContent = query
+      countInfo.textContent = (query || state.categoryFilter !== 'all')
         ? `${displayGrouped.entries.length}개 (${filteredList.length}건)`
         : `${displayGrouped.entries.length}개 · ${filteredList.length}건`;
     } else {
-      countInfo.textContent = query ? `${filteredList.length}/${rawList.length}건` : (rawList.length ? `${rawList.length}건` : '');
+      countInfo.textContent = (query || state.categoryFilter !== 'all')
+        ? `${filteredList.length}/${rawList.length}건`
+        : (rawList.length ? `${rawList.length}건` : '');
     }
   }
 
@@ -1819,6 +1941,7 @@ function renderProposals() {
     state.locatedPid,
     editKey,
     query,
+    state.categoryFilter,
     useGrouping,
     [...state.expandedGroups].sort(),
     [...state.groupLocateCursor.entries()],
@@ -1897,7 +2020,7 @@ function renderProposals() {
   }
 
   const renderSingleCard = (p) => {
-    const typeLabel = TYPE_LABELS[p.type] || p.type;
+    const badgeInfo = getProposalBadgeInfo(p);
     const rawRef = p.ref || p.afterRef || '';
     const refLabel = formatRefLabel(rawRef);
     const loc = getLocateSnippets(p);
@@ -1951,14 +2074,14 @@ function renderProposals() {
       ? `<label class="card-check-wrap" title="일괄 반영·거절할 항목으로 체크"><input type="checkbox" class="prop-select-cb" data-pid="${p.pid}" aria-label="제안 #${p.pid} 선택" ${isChecked ? 'checked' : ''} ${dis} /></label>`
       : '';
 
-    const subtleNote = !isEditing ? describeSubtleDiff(p) : '';
+    const explanation = !isEditing ? buildProposalExplanation(p, { isNonTextDupReason }) : '';
 
     return `
       <article class="proposal-card status-${escapeHtml(p.status)}${isEditing ? ' is-editing' : ''}${isLocated ? ' is-located' : ''}${isChecked ? ' is-checked' : ''}" data-pid="${p.pid}">
         <div class="proposal-head">
           <div class="proposal-tags">
             ${checkHtml}
-            <span class="badge badge-type">${escapeHtml(typeLabel)}</span>
+            <span class="badge ${badgeInfo.badgeClass}">${escapeHtml(badgeInfo.label)}</span>
             ${refLabel ? `<span class="meta-ref" title="${escapeHtml(rawRef)}">${escapeHtml(refLabel)}</span>` : ''}
             ${extraStatusBadge}
             ${editedTag}
@@ -1966,8 +2089,7 @@ function renderProposals() {
           <span class="hint">#${p.pid}</span>
         </div>
         ${renderProposalDiff(p)}
-        ${subtleNote ? `<div class="diff-subtle-note">${escapeHtml(subtleNote)}</div>` : ''}
-        ${p.reason && !isNonTextDupReason ? `<div class="proposal-reason">${escapeHtml(p.reason)}</div>` : ''}
+        ${explanation ? `<div class="proposal-reason">${escapeHtml(explanation)}</div>` : ''}
         <div class="proposal-actions">
           <div class="proposal-actions-left">
             ${loc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${p.pid}" data-ref="${escapeHtml(rawRef)}" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}">한글에서 위치 보기</button>` : ''}
@@ -2022,22 +2144,22 @@ function renderProposals() {
         }).join('')}</div>`
       : '';
 
-    const groupSubtleNote = describeSubtleDiff(sample);
+    const groupExplanation = buildProposalExplanation(sample);
+    const groupBadgeInfo = getProposalBadgeInfo(sample);
 
     return `
       <article class="proposal-card is-group status-pending${allGroupChecked ? ' is-checked' : ''}" data-group-key="${escapeHtml(key)}">
         <div class="proposal-head">
           <div class="proposal-tags">
             <label class="card-check-wrap" title="이 묶음 ${items.length}건 모두 선택"><input type="checkbox" class="group-select-cb" data-pids="${pidsCsv}" aria-label="동일 패턴 ${items.length}건 전체 선택" ${allGroupChecked ? 'checked' : ''} data-indeterminate="${partialGroupChecked ? '1' : '0'}" ${dis} /></label>
-            <span class="badge badge-type">${escapeHtml(TYPE_LABELS[sample.type] || sample.type)}</span>
+            <span class="badge ${groupBadgeInfo.badgeClass}">${escapeHtml(groupBadgeInfo.label)}</span>
             <span class="badge badge-group">동일 패턴 ${items.length}건</span>
             <span class="meta-ref" title="${escapeHtml(locSummary)}">${escapeHtml(locSummary)}</span>
           </div>
           <span class="hint">#${items[0].pid}…</span>
         </div>
         ${renderProposalDiff(sample)}
-        ${groupSubtleNote ? `<div class="diff-subtle-note">${escapeHtml(groupSubtleNote)}</div>` : ''}
-        ${sample.reason ? `<div class="proposal-reason">${escapeHtml(sample.reason)}</div>` : ''}
+        ${groupExplanation ? `<div class="proposal-reason">${escapeHtml(groupExplanation)}</div>` : ''}
         <div class="group-expand-row">
           <div class="group-expand-head">
             <button type="button" class="group-expand-btn" data-group-key="${escapeHtml(key)}" aria-expanded="${isExpanded}">
@@ -3449,6 +3571,8 @@ $('filterTabs').addEventListener('click', (e) => {
   }
   hideAllInlineConfirms();
   state.filter = tab.dataset.filter;
+  state.categoryFilter = 'all';
+  state.focusedCardIndex = -1;
   updateTabUI();
   renderProposals();
 });
@@ -3827,6 +3951,16 @@ $('groupDuplicatesBtn')?.addEventListener('click', () => {
   renderProposals();
 });
 
+$('categoryFilterRow')?.addEventListener('click', (e) => {
+  const chip = e.target.closest('.cat-chip');
+  if (!chip) return;
+  const nextCat = chip.dataset.cat || 'all';
+  state.categoryFilter = state.categoryFilter === nextCat && nextCat !== 'all' ? 'all' : nextCat;
+  state.focusedCardIndex = -1;
+  renderProposals();
+  $('mainScroll')?.scrollTo({ top: 0, behavior: 'auto' });
+});
+
 // 설정 드로어 내 문서 불러오기 보조 링크
 $('settingsRefreshHwpBtn')?.addEventListener('click', async () => {
   await pollState();
@@ -3839,7 +3973,7 @@ $('selectAllVisibleCb')?.addEventListener('change', (e) => {
   const checked = Boolean(e.target.checked);
   const query = String(state.proposalQuery || '').trim();
   const visiblePending = (state.proposals || [])
-    .filter((p) => p.status === 'pending' && matchesProposalQuery(p, query));
+    .filter((p) => p.status === 'pending' && matchesProposalCategory(p) && matchesProposalQuery(p, query));
   for (const p of visiblePending) {
     const pid = Number(p.pid);
     if (checked) state.selectedPids.add(pid);

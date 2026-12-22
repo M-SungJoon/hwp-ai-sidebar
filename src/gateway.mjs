@@ -400,6 +400,13 @@ export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' 
 
   const pad = effectiveNeedle.length <= 6 ? 18 : 14;
   let cStart = Math.max(0, relIdx - pad);
+  // 단어/구두점 중간(예: "/㎩...")에서 잘리지 않도록 공백 경계로 살짝 조정
+  if (cStart > 0 && cStart < relIdx) {
+    const nextSp = line.indexOf(' ', cStart);
+    if (nextSp !== -1 && nextSp < relIdx && (relIdx - nextSp) >= 4) {
+      cStart = nextSp + 1;
+    }
+  }
   let cEnd = Math.min(line.length, relIdx + effectiveNeedle.length + pad);
   let context = line.slice(cStart, cEnd).trim();
   if (context.length > 64) {
@@ -409,6 +416,14 @@ export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' 
   }
   if (!context.includes(effectiveNeedle)) {
     context = effectiveNeedle;
+  }
+
+  // 수식 등 인라인 개체가 대상 문구 안에 끼어 있을 때를 대비한 문단 선두/직전 앵커 계산
+  const lineTrim = line.trim();
+  let anchor = '';
+  let anchorOccurrence = 1;
+  if (lineTrim.length >= 4 && lineTrim !== context && lineTrim !== effectiveNeedle) {
+    anchor = lineTrim.slice(0, 40).trim();
   }
 
   // 문맥 안에서 대상 문구가 몇 번째 출현인지 계산
@@ -421,12 +436,16 @@ export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' 
   // 문서 처음부터 대상 문단까지의 누적 출현 횟수(1-based) 계산
   let occurrence = 0;
   let contextOccurrence = 0;
+  let anchorOcc = 0;
   for (let i = 0; i < targetIdx; i++) {
     const t = String(paragraphs[i]?.text ?? '');
     if (!t) continue;
     occurrence += countOccurrencesInText(t, effectiveNeedle);
     if (context && context.length > effectiveNeedle.length) {
       contextOccurrence += countOccurrencesInText(t, context);
+    }
+    if (anchor) {
+      anchorOcc += countOccurrencesInText(t, anchor);
     }
   }
   occurrence += countOccurrencesInText(paraText.slice(0, matchIdx), effectiveNeedle) + 1;
@@ -437,13 +456,18 @@ export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' 
     context = '';
     contextOccurrence = 1;
   }
+  if (anchor) {
+    anchorOccurrence = Math.max(1, anchorOcc + 1);
+  }
 
   return {
     text: effectiveNeedle,
     context,
+    anchor,
     occurrence: Math.max(1, occurrence),
     contextOccurrence: Math.max(1, contextOccurrence),
     inContextOccurrence: Math.max(1, inContextOccurrence),
+    anchorOccurrence,
   };
 }
 

@@ -1540,6 +1540,44 @@ textarea#instructionInput::placeholder {
   color: var(--text-secondary);
 }
 
+/* Category Filter Chips (desktop-friendly wrap so all categories are 1-click reachable) */
+.cat-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cat-chip {
+  border: 1px solid var(--border-control);
+  background: var(--surface);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 2px 8px;
+  min-height: 25px;
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  word-break: keep-all;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.cat-chip:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+}
+
+.cat-chip.active {
+  background: var(--text);
+  border-color: var(--text);
+  color: #ffffff;
+}
+
 /* Multi-select Sticky Action Bar & Card Checkboxes */
 .selection-action-bar {
   display: flex;
@@ -1922,6 +1960,12 @@ textarea#instructionInput::placeholder {
 }
 
 .badge-type { background: #dbeafe; color: #1e3a8a; }
+.badge-cat-number { background: #fef3c7; color: #92400e; }
+.badge-cat-sentence { background: #dbeafe; color: #1e3a8a; }
+.badge-cat-word { background: #ccfbf1; color: #115e59; }
+.badge-cat-symbol { background: #ede9fe; color: #5b21b6; }
+.badge-cat-spacing { background: #e2e8f0; color: #334155; }
+.badge-cat-structure { background: #e0e7ff; color: #3730a3; }
 .badge-working { background: #dbeafe; color: var(--primary-ink); }
 .badge-pending { background: var(--warn-bg); color: var(--warn-ink); }
 .badge-undone { background: #e0e7ff; color: #3730a3; }
@@ -2034,21 +2078,6 @@ textarea#instructionInput::placeholder {
   white-space: pre-wrap;
   word-break: keep-all;
   overflow-wrap: anywhere;
-}
-
-.diff-subtle-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-bottom: 7px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--text-secondary);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.4;
 }
 
 .proposal-card.status-rejected .proposal-reason,
@@ -2383,7 +2412,7 @@ textarea#instructionInput::placeholder {
     border: 2px solid CanvasText;
   }
 
-  .tab.active, .preset-chip.active, .ext-chip.active, .scope-btn.active {
+  .tab.active, .preset-chip.active, .ext-chip.active, .cat-chip.active, .scope-btn.active {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
