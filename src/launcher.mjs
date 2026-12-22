@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, PROFILE_DIR } from './app-paths.mjs';
+import { ROOT, PROFILE_DIR, DOCK_STATE_PATH } from './app-paths.mjs';
 import { startGateway } from './gateway.mjs';
 
 const DOCK_PS1 = path.join(ROOT, 'scripts', 'hwp-dock.ps1');
@@ -20,41 +20,46 @@ async function isAlreadyRunning(port) {
   }
 }
 
-function openDockWindow(url, dockStatePath) {
+function openDockWindow(url, dockStatePath, { attachExisting = false, detached = false } = {}) {
   if (!fs.existsSync(DOCK_PS1)) {
     console.error('scripts/hwp-dock.ps1 파일이 없습니다.');
     console.log(`브라우저에서 직접 열기: ${url}`);
     return null;
   }
+  const args = [
+    '-NoProfile',
+    '-STA',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    DOCK_PS1,
+    '-Url',
+    url,
+    '-StateFile',
+    dockStatePath,
+    '-ProfileDir',
+    PROFILE_DIR,
+    '-Width',
+    '440',
+  ];
+  if (attachExisting) args.push('-AttachExisting');
   return spawn(
     'powershell.exe',
-    [
-      '-NoProfile',
-      '-STA',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      DOCK_PS1,
-      '-Url',
-      url,
-      '-StateFile',
-      dockStatePath,
-      '-ProfileDir',
-      PROFILE_DIR,
-      '-Width',
-      '440',
-    ],
-    { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }
+    args,
+    detached
+      ? { detached: true, stdio: 'ignore', windowsHide: true }
+      : { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }
   );
 }
 
-// 이미 실행 중이면 기존 사이드바 URL을 열어 중복 실행 오류 방지
+// 이미 실행 중이면 일반 브라우저 탭이 아니라 기존 도킹 사이드바 창을 활성화(없으면 앱 모드로 재실행)
 if (await isAlreadyRunning(DEFAULT_PORT)) {
   const existingUrl = `http://127.0.0.1:${DEFAULT_PORT}/`;
   console.log(`한글 AI 검토 사이드바가 이미 실행 중입니다: ${existingUrl}`);
-  try {
-    spawn('cmd.exe', ['/c', 'start', '', existingUrl], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-  } catch {}
+  const attachProc = openDockWindow(existingUrl, DOCK_STATE_PATH, { attachExisting: true, detached: true });
+  if (attachProc) {
+    attachProc.unref();
+  }
   process.exit(0);
 }
 

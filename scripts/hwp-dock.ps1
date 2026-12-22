@@ -2,7 +2,8 @@
   [string]$Url = 'http://127.0.0.1:18787/',
   [string]$StateFile = '',
   [string]$ProfileDir = '',
-  [int]$Width = 440
+  [int]$Width = 440,
+  [switch]$AttachExisting
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,6 +66,9 @@ namespace HwpAiSidebar
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
@@ -107,22 +111,38 @@ namespace HwpAiSidebar
             public string targetDocName = "";
         }
 
-        public static int Run(string url, string stateFile, string profileDir, int width)
+        public static int Run(string url, string stateFile, string profileDir, int width, bool attachExisting)
         {
             if (string.IsNullOrWhiteSpace(url)) url = "http://127.0.0.1:18787/";
             if (string.IsNullOrWhiteSpace(profileDir))
                 profileDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HwpAiSidebar", "edge-profile");
             if (width < 340 || width > 720) width = 440;
 
-            string titleMarker = "\uD55C\uAE00 AI \uAC80\uD1A0";
+            string exactTitle = "\uD55C\uAE00 AI \uAC80\uD1A0 \u2014 \uC0AC\uC774\uB4DC\uBC14";
             string browserPath = FindBrowserExecutable();
             if (string.IsNullOrEmpty(browserPath))
             {
                 Console.Error.WriteLine("Microsoft Edge/Chrome\uB97C \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
                 return 2;
             }
+            string expectedProcName = Path.GetFileNameWithoutExtension(browserPath);
+
+            // 이미 실행 중인 백엔드에 재연결 요청 시, 기존 사이드바 앱 창이 열려 있으면 그 창만 앞으로 활성화하고 종료
+            if (attachExisting)
+            {
+                IntPtr alreadyOpen = FindSidebarWindow(exactTitle, "", 0, null);
+                if (alreadyOpen != IntPtr.Zero)
+                {
+                    if (IsIconic(alreadyOpen)) ShowWindow(alreadyOpen, SW_RESTORE);
+                    SetForegroundWindow(alreadyOpen);
+                    return 0;
+                }
+            }
 
             Directory.CreateDirectory(profileDir);
+
+            // 새 브라우저 창만 추적하기 위해 실행 직전 이미 열려 있는 모든 창 HWND 스냅샷
+            var existingHwnds = SnapshotVisibleWindows();
 
             var psi = new ProcessStartInfo
             {
@@ -133,12 +153,14 @@ namespace HwpAiSidebar
 
             Process browserProc = Process.Start(psi);
             if (browserProc == null) return 2;
+            uint launchedPid = 0;
+            try { launchedPid = (uint)browserProc.Id; } catch { }
 
             IntPtr sidebarHwnd = IntPtr.Zero;
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < 20000)
             {
-                sidebarHwnd = FindSidebarWindow(titleMarker);
+                sidebarHwnd = FindSidebarWindow(exactTitle, expectedProcName, launchedPid, existingHwnds);
                 if (sidebarHwnd != IntPtr.Zero) break;
                 Thread.Sleep(150);
             }
@@ -404,22 +426,69 @@ namespace HwpAiSidebar
             return null;
         }
 
-        private static IntPtr FindSidebarWindow(string titleMarker)
+        private static HashSet<IntPtr> SnapshotVisibleWindows()
         {
-            IntPtr found = IntPtr.Zero;
+            var set = new HashSet<IntPtr>();
             EnumWindows((hWnd, lParam) =>
             {
-                if (!IsWindowVisible(hWnd)) return true;
-                var sb = new StringBuilder(256);
-                GetWindowText(hWnd, sb, sb.Capacity);
-                if (sb.ToString().IndexOf(titleMarker, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    found = hWnd;
-                    return false;
-                }
+                if (IsWindowVisible(hWnd)) set.Add(hWnd);
                 return true;
             }, IntPtr.Zero);
-            return found;
+            return set;
+        }
+
+        private static bool IsSidebarBrowserWindow(IntPtr hWnd, string exactTitle, string expectedProcName, HashSet<IntPtr> excludedHwnds, out uint winPid)
+        {
+            winPid = 0;
+            if (hWnd == IntPtr.Zero || !IsWindow(hWnd) || !IsWindowVisible(hWnd)) return false;
+            if (excludedHwnds != null && excludedHwnds.Contains(hWnd)) return false;
+
+            // 반드시 Edge/Chrome 최상위 창(Chrome_WidgetWin_1)이어야 함 (Antigravity·VSCode·탐색기 등 오인 차단)
+            var cls = new StringBuilder(128);
+            GetClassName(hWnd, cls, cls.Capacity);
+            if (!string.Equals(cls.ToString(), "Chrome_WidgetWin_1", StringComparison.Ordinal)) return false;
+
+            GetWindowThreadProcessId(hWnd, out winPid);
+            string procName = "";
+            try
+            {
+                using (var p = Process.GetProcessById((int)winPid))
+                    procName = p.ProcessName ?? "";
+            }
+            catch
+            {
+                return false;
+            }
+
+            bool procOk = !string.IsNullOrEmpty(expectedProcName)
+                ? string.Equals(procName, expectedProcName, StringComparison.OrdinalIgnoreCase)
+                : (string.Equals(procName, "msedge", StringComparison.OrdinalIgnoreCase) || string.Equals(procName, "chrome", StringComparison.OrdinalIgnoreCase));
+            if (!procOk) return false;
+
+            // --app 모드는 제목이 정확히 "한글 AI 검토 — 사이드바" (일반 브라우저 탭의 " - Chrome"/" - Microsoft Edge" 접미사 없음)
+            var sb = new StringBuilder(512);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            string title = (sb.ToString() ?? "").Trim();
+            return string.Equals(title, exactTitle, StringComparison.Ordinal);
+        }
+
+        private static IntPtr FindSidebarWindow(string exactTitle, string expectedProcName, uint preferredPid, HashSet<IntPtr> excludedHwnds)
+        {
+            IntPtr preferredMatch = IntPtr.Zero;
+            IntPtr fallbackMatch = IntPtr.Zero;
+            EnumWindows((hWnd, lParam) =>
+            {
+                uint pid;
+                if (!IsSidebarBrowserWindow(hWnd, exactTitle, expectedProcName, excludedHwnds, out pid)) return true;
+                if (preferredPid != 0 && pid == preferredPid)
+                {
+                    preferredMatch = hWnd;
+                    return false;
+                }
+                if (fallbackMatch == IntPtr.Zero) fallbackMatch = hWnd;
+                return true;
+            }, IntPtr.Zero);
+            return preferredMatch != IntPtr.Zero ? preferredMatch : fallbackMatch;
         }
 
         private static bool IsMainHangulWindow(IntPtr hWnd, HashSet<uint> hwpPids)
@@ -509,5 +578,5 @@ namespace HwpAiSidebar
 '@
 
 Add-Type -TypeDefinition $cs -ReferencedAssemblies @('System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions')
-$code = [HwpAiSidebar.HwpDockerHost]::Run($Url, $StateFile, $ProfileDir, $Width)
+$code = [HwpAiSidebar.HwpDockerHost]::Run($Url, $StateFile, $ProfileDir, $Width, [bool]$AttachExisting)
 exit $code

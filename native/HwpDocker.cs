@@ -54,6 +54,9 @@ namespace HwpAiSidebar
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
 
@@ -75,7 +78,7 @@ namespace HwpAiSidebar
             string url = "http://127.0.0.1:18787/";
             string stateFile = "";
             string profileDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HwpAiSidebar", "edge-profile");
-            string titleMarker = "한글 AI 검토";
+            string exactTitle = "한글 AI 검토 — 사이드바";
             int width = 440;
 
             for (int i = 0; i < args.Length; i++)
@@ -103,15 +106,20 @@ namespace HwpAiSidebar
                 UseShellExecute = false
             };
 
+            var existingHwnds = new HashSet<IntPtr>();
+            EnumWindows((hWnd, lParam) => { if (IsWindowVisible(hWnd)) existingHwnds.Add(hWnd); return true; }, IntPtr.Zero);
+
             Process edgeProc = Process.Start(psi);
             if (edgeProc == null) return 1;
+            uint launchedPid = 0;
+            try { launchedPid = (uint)edgeProc.Id; } catch { }
 
             // 사이드바 HWND 찾기 (최대 15초 대기)
             IntPtr sidebarHwnd = IntPtr.Zero;
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < 15000)
             {
-                sidebarHwnd = FindSidebarWindow(titleMarker);
+                sidebarHwnd = FindSidebarWindow(exactTitle, launchedPid, existingHwnds);
                 if (sidebarHwnd != IntPtr.Zero) break;
                 Thread.Sleep(150);
             }
@@ -271,22 +279,45 @@ namespace HwpAiSidebar
             return null;
         }
 
-        private static IntPtr FindSidebarWindow(string titleMarker)
+        private static IntPtr FindSidebarWindow(string exactTitle, uint preferredPid, HashSet<IntPtr> excludedHwnds)
         {
-            IntPtr found = IntPtr.Zero;
+            IntPtr preferred = IntPtr.Zero;
+            IntPtr fallback = IntPtr.Zero;
             EnumWindows((hWnd, lParam) =>
             {
                 if (!IsWindowVisible(hWnd)) return true;
-                var sb = new StringBuilder(256);
-                GetWindowText(hWnd, sb, sb.Capacity);
-                if (sb.ToString().IndexOf(titleMarker, StringComparison.OrdinalIgnoreCase) >= 0)
+                if (excludedHwnds != null && excludedHwnds.Contains(hWnd)) return true;
+
+                var cls = new StringBuilder(128);
+                GetClassName(hWnd, cls, cls.Capacity);
+                if (!string.Equals(cls.ToString(), "Chrome_WidgetWin_1", StringComparison.Ordinal)) return true;
+
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                string procName = "";
+                try
                 {
-                    found = hWnd;
-                    return false;
+                    using (var p = Process.GetProcessById((int)pid))
+                        procName = p.ProcessName ?? "";
+                }
+                catch { return true; }
+                if (!string.Equals(procName, "msedge", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(procName, "chrome", StringComparison.OrdinalIgnoreCase)) return true;
+
+                var sb = new StringBuilder(512);
+                GetWindowText(hWnd, sb, sb.Capacity);
+                if (string.Equals((sb.ToString() ?? "").Trim(), exactTitle, StringComparison.Ordinal))
+                {
+                    if (preferredPid != 0 && pid == preferredPid)
+                    {
+                        preferred = hWnd;
+                        return false;
+                    }
+                    if (fallback == IntPtr.Zero) fallback = hWnd;
                 }
                 return true;
             }, IntPtr.Zero);
-            return found;
+            return preferred != IntPtr.Zero ? preferred : fallback;
         }
 
         private static IntPtr FindActiveHangulWindow(IntPtr fg, IntPtr preferred)
