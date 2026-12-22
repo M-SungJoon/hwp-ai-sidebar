@@ -1,4 +1,3 @@
-﻿#Requires -Version 5.1
 <#
   한글 AI 검토 사이드바 (hwp-ai-sidebar) 원클릭 설치 스크립트
   실행: irm https://raw.githubusercontent.com/M-SungJoon/hwp-ai-sidebar/main/scripts/install.ps1 | iex
