@@ -11,15 +11,19 @@ const DOCK_PS1 = path.join(ROOT, 'scripts', 'hwp-dock.ps1');
 const DEFAULT_PORT = Number(process.env.SIDEBAR_PORT || 18787);
 
 async function isAlreadyRunning(port) {
+  // AbortSignal.timeout 의 타이머는 프로세스를 붙잡지 않아, 상대가 연결을 바로 끊으면
+  // Node 22 가 응답을 기다리다 그냥 끝나 버릴 수 있다(종료 코드 13)
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 1200);
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/sidebar/health`, {
-      signal: AbortSignal.timeout(1200),
-    });
+    const res = await fetch(`http://127.0.0.1:${port}/api/sidebar/health`, { signal: abort.signal });
     if (!res.ok) return false;
     const data = await res.json();
     return Boolean(data?.ok);
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
