@@ -64,6 +64,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "문법 오류: $($f.Name)" }
           }
 
+      - name: Install dependencies for tests
+        shell: pwsh
+        run: npm ci --no-audit --no-fund
+
       - name: Run unit tests
         shell: pwsh
         run: npm test
