@@ -64,6 +64,7 @@ export const PROFILE_DIR = path.join(DATA_DIR, 'edge-profile');
 
 export const CONFIG_PATH = path.join(DATA_DIR, 'cowork-config.json');
 export const DOCK_STATE_PATH = path.join(DATA_DIR, 'dock-state.json');
+export const HWP_PENDING_PATH = path.join(DATA_DIR, 'hwp-pending.json');
 export const EXCEPTIONS_PATH = path.join(DATA_DIR, 'review-exceptions.json');
 export const AI_SETTINGS_PATH = path.join(DATA_DIR, 'ai-worker-settings.json');
 

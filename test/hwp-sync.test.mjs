@@ -1,0 +1,254 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { planHwpPatches, resolvePositions } from '../src/hwp-patch-plan.mjs';
+import { createHwpSync } from '../src/hwp-sync.mjs';
+import { buildLocatePlanFromParagraphs } from '../src/gateway.mjs';
+
+const buildPlan = (paragraphs, { find, ...rest }) => buildLocatePlanFromParagraphs(paragraphs, { text: find, ...rest });
+const paras = (...texts) => texts.map((text, i) => ({ ref: `s0/p${i}`, text }));
+const cells = (...texts) => texts.map((text, i) => ({ ref: `s0/p3/n${i}`, text }));
+
+/** 한글을 흉내 내는 가짜 브리지. 문단·위치를 그대로 받아 문서 텍스트를 바꾼다 */
+function setup(texts) {
+  const h = {
+    core: { paragraphs: paras(...texts), nonText: [], memoIds: [] },
+    hwp: [...texts],
+    calls: [],
+    reject: () => false, // (patch) => true 면 위치를 못 찾은 것으로 처리
+    before: null, // 명령 직전에 끼어드는 동작
+  };
+  const hash = () => JSON.stringify(h.hwp);
+  const bridge = {
+    async docState() { return { textHash: hash() }; },
+    async patch({ patches }) {
+      h.calls.push(['patch', patches.map((p) => `${p.find}→${p.replace}`)]);
+      await h.before?.('patch');
+      const hashBefore = hash();
+      const results = patches.map((p) => {
+        if (h.reject(p)) return { ok: false, reason: 'not-found' };
+        // occurrence 는 문서 처음부터 센 순번
+        let n = p.occurrence;
+        for (let i = 0; i < h.hwp.length; i++) {
+          for (let at = h.hwp[i].indexOf(p.find); at !== -1; at = h.hwp[i].indexOf(p.find, at + p.find.length)) {
+            if (p.exactCell && h.hwp[i] !== p.find) break;
+            if (--n === 0) {
+              h.hwp[i] = h.hwp[i].slice(0, at) + p.replace + h.hwp[i].slice(at + p.find.length);
+              return { ok: true };
+            }
+          }
+        }
+        return { ok: false, reason: 'not-found' };
+      });
+      const res = { ok: true, results, hashBefore, textHash: hash() };
+      await h.after?.(res);
+      return res;
+    },
+    async apply(opts) {
+      h.calls.push(['apply', opts.mode]);
+      await h.before?.('apply');
+      if (opts.expectedTextHash !== hash()) throw Object.assign(new Error('edited'), { code: 'HWP_EDITED' });
+      h.hwp = h.core.paragraphs.map((p) => p.text);
+      return { ok: true, textHash: hash() };
+    },
+  };
+  h.sync = createHwpSync({ loadCore: async () => structuredClone(h.core), bridge, buildPlan, lateWaitMs: 20, persist: (x) => { h.saved = x && structuredClone(x); } });
+  h.begin = () => h.sync.begin({ docId: 'd', target: {}, textHash: hash(), clean: true });
+  h.edit = (i, find, replace, pid) => {
+    h.core.paragraphs[i].text = h.core.paragraphs[i].text.replace(find, replace);
+    return { pid, ref: `s0/p${i}`, find, replace };
+  };
+  h.push = (patches, extra) => h.sync.push({ docId: 'd', patches, allowOverwrite: true, prepareFull: async () => ({ inPath: 'x' }), ...extra });
+  h.same = () => assert.deepEqual(h.hwp, h.core.paragraphs.map((p) => p.text));
+  return h;
+}
+
+test('대소문자가 다른 앞 셀은 세지 않는다', () => {
+  const mirror = cells('소음', 'dB', 'db', 'db', '끝');
+  const core = cells('소음', 'dB', 'db', 'dB(A)', '끝');
+  const { items } = planHwpPatches({ mirror, core, buildPlan });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].index, 3);
+  assert.equal(items[0].occurrence, 2);
+  assert.equal(items[0].hasPrev, true);
+  assert.equal(items[0].prev, 'db');
+});
+
+test('같은 문단에 같은 말이 여러 번 있어도 실제로 바뀐 위치를 고른다', () => {
+  const op = { pid: 1, ref: 's0/p0', find: '60', replace: '65' };
+  const { items } = planHwpPatches({ mirror: paras('기준 60 및 예측 60 이하'), core: paras('기준 60 및 예측 65 이하'), ops: [op], buildPlan });
+  assert.equal(items[0].pos, 11);
+  assert.equal(items[0].occurrence, 2);
+  assert.equal(items[0].before, '기준60및예측');
+});
+
+test('문서 뒤쪽부터 고치고, 같은 문단의 뒤 변경을 문맥에 쓰지 않는다', () => {
+  const ops = [
+    { pid: 1, ref: 's0/p0', find: '가', replace: 'A' },
+    { pid: 2, ref: 's0/p0', find: '다', replace: 'C' },
+    { pid: 3, ref: 's0/p1', find: '라', replace: 'D' },
+  ];
+  const { items } = planHwpPatches({ mirror: paras('가 나 다', '라'), core: paras('A 나 C', 'D'), ops, buildPlan });
+  assert.deepEqual(items.map((i) => i.ops[0].pid), [3, 2, 1]);
+  assert.ok(!items[2].context.includes('다') && !items[2].after.includes('다'));
+});
+
+test('줄바꿈이 생기거나 문단 수가 달라지면 전체 반영이 필요하다', () => {
+  assert.equal(planHwpPatches({ mirror: paras('가나'), core: paras('가\n나'), buildPlan }).needsFull, true);
+  assert.equal(planHwpPatches({ mirror: paras('가'), core: paras('가', '나'), buildPlan }).needsFull, true);
+});
+
+test('빈 찾을말이 있어도 끝난다', () => {
+  assert.equal(resolvePositions('가', '나가', [{ find: '', replace: '나' }]), null);
+});
+
+test('일부만 들어가면 어떤 제안인지 알리고, 재시도는 빠진 것만 보낸다', async () => {
+  const h = setup(['사과', '배', '감']);
+  await h.begin();
+  h.reject = (p) => p.find === '배';
+  const res = await h.push([h.edit(0, '사과', '귤', 1), h.edit(1, '배', '참외', 2), h.edit(2, '감', '밤', 3)]);
+  assert.equal(res.appliedCount, 2);
+  assert.deepEqual(h.sync.pending.pids, [2]);
+  assert.match(h.sync.pending.message, /#2/);
+  h.reject = () => false;
+  await h.push([]);
+  assert.deepEqual(h.calls.at(-1), ['patch', ['배→참외']]);
+  assert.equal(h.sync.pending, null);
+  h.same();
+});
+
+test('앞 반영이 실패해도 다음 반영 때 함께 들어간다', async () => {
+  const h = setup(['사과', '배']);
+  await h.begin();
+  h.reject = () => true;
+  await assert.rejects(h.push([h.edit(0, '사과', '귤', 1)]));
+  assert.deepEqual(h.sync.pending.pids, [1]);
+  h.reject = () => false;
+  await h.push([h.edit(1, '배', '참외', 2)]);
+  h.same();
+});
+
+test('실패한 제안을 되돌리면 한글에 보낼 것이 없다', async () => {
+  const h = setup(['사과']);
+  await h.begin();
+  h.reject = () => true;
+  await assert.rejects(h.push([h.edit(0, '사과', '귤', 1)]));
+  const n = h.calls.length;
+  await h.push([h.edit(0, '귤', '사과', 1)]);
+  assert.equal(h.calls.length, n);
+  assert.equal(h.sync.pending, null);
+});
+
+test('시간 초과 뒤 늦게 끝난 반영은 다시 보내지 않는다', async () => {
+  const h = setup(['결과']);
+  await h.begin();
+  let finish;
+  const orig = h.push;
+  h.after = (res) => {
+    h.after = null;
+    const late = new Promise((r) => { finish = () => r(res); });
+    throw Object.assign(new Error('timeout'), { code: 'HWP_TIMEOUT', late });
+  };
+  await assert.rejects(orig([h.edit(0, '결과', '결과(검토)', 1)]), /timeout/);
+  await assert.rejects(h.push([]), { code: 'HWP_BUSY' });
+  finish();
+  await h.push([]);
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.hwp, ['결과(검토)']);
+  assert.equal(h.sync.pending, null);
+});
+
+test('중간에 끊겨 상태를 모르면 텍스트를 비교해 바뀐 경우에만 막는다', async () => {
+  const boom = () => { throw Object.assign(new Error('exit'), { code: 'HWP_WORKER_EXIT' }); };
+  const a = setup(['결과']);
+  await a.begin();
+  a.before = boom;
+  await assert.rejects(a.push([a.edit(0, '결과', '결과(검토)', 1)]));
+  a.before = null;
+  await a.push([]);
+  assert.deepEqual(a.hwp, ['결과(검토)']);
+
+  const b = setup(['결과']);
+  await b.begin();
+  b.after = boom;
+  await assert.rejects(b.push([b.edit(0, '결과', '결과(검토)', 1)]));
+  b.after = null;
+  await assert.rejects(b.push([]), { code: 'HWP_UNVERIFIED' });
+  assert.deepEqual(b.hwp, ['결과(검토)']);
+});
+
+test('한글에서 직접 고친 내용은 텍스트 치환 뒤에도 본문 전체 교체로 덮지 않는다', async () => {
+  const h = setup(['사과', '배']);
+  await h.begin();
+  h.hwp[1] = '배(직접 수정)';
+  await h.push([h.edit(0, '사과', '귤', 1)]);
+  await assert.rejects(h.push([], { mode: 'reload' }), { code: 'HWP_EDITED' });
+  assert.deepEqual(h.hwp, ['귤', '배(직접 수정)']);
+});
+
+test('비텍스트 제안과 메모 삭제는 본문 전체로 반영한다', async () => {
+  const h = setup(['사과']);
+  h.core.memoIds = ['m1'];
+  await h.begin();
+  h.core.memoIds = [];
+  await h.push([]);
+  h.core.nonText = [7];
+  await h.push([]);
+  await h.push([]);
+  assert.deepEqual(h.calls.map((c) => c[0]), ['apply', 'apply']);
+});
+
+test('불러오지 않은 문서는 반영하지 않는다', async () => {
+  const h = setup(['사과']);
+  await assert.rejects(h.push([]), { code: 'HWP_NOT_SYNCED' });
+});
+
+test('서식 변경을 확인할 수 없으면 본문 전체 교체 전에 동의를 받는다', async () => {
+  const h = setup(['사과']);
+  await h.begin();
+  await h.push([h.edit(0, '사과', '귤', 1)]);
+  h.core.nonText = [7];
+  await assert.rejects(h.push([], { allowOverwrite: false }), { code: 'HWP_CONFIRM' });
+  assert.equal(h.calls.length, 1);
+  await h.push([]);
+  assert.equal(h.calls.at(-1)[0], 'apply');
+});
+
+test('미반영 상태는 저장되고, 다시 켠 뒤 빠진 것만 보낸다', async () => {
+  const h = setup(['사과', '배']);
+  await h.begin();
+  h.reject = (p) => p.find === '배';
+  await h.push([h.edit(0, '사과', '귤', 1), h.edit(1, '배', '참외', 2)]);
+  const saved = h.saved;
+  assert.deepEqual(saved.pids, [2]);
+
+  const again = setup([]);
+  again.core = h.core;
+  again.hwp = h.hwp;
+  again.sync.restore(saved);
+  assert.match(again.sync.pending.message, /#2/);
+  await again.push([]);
+  assert.deepEqual(again.calls, [['patch', ['배→참외']]]);
+  assert.equal(again.saved, null);
+  again.same();
+});
+
+test('다시 켠 사이 한글 내용이 달라졌으면 보내지 않는다', async () => {
+  const h = setup(['사과']);
+  await h.begin();
+  h.reject = () => true;
+  await assert.rejects(h.push([h.edit(0, '사과', '귤', 1)]));
+  const saved = h.saved;
+  h.sync.restore(saved);
+  h.hwp = ['다른 내용'];
+  await assert.rejects(h.push([]), { code: 'HWP_UNVERIFIED' });
+  assert.deepEqual(h.sync.pending.pids, [1]);
+});
+
+test('한글 명령을 보내기 직전에 저장해 두고, 다 들어가면 지운다', async () => {
+  const h = setup(['사과']);
+  await h.begin();
+  h.before = () => { h.during = h.saved; };
+  await h.push([h.edit(0, '사과', '귤', 1)]);
+  assert.deepEqual(h.during.pids, [1]);
+  assert.equal(h.saved, null);
+});

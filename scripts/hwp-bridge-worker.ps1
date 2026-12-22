@@ -40,10 +40,27 @@ namespace HwpAiSidebar
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+        private delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
         [DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr hWnd);
 
         private const int SW_RESTORE = 9;
+        private const uint WM_SETREDRAW = 0x000B;
+        private const uint RDW_INVALIDATE = 0x0001;
+        private const uint RDW_ERASE = 0x0004;
+        private const uint RDW_ALLCHILDREN = 0x0080;
+        private const uint RDW_UPDATENOW = 0x0100;
+        private const uint RDW_FRAME = 0x0400;
 
         private sealed class RotHwp
         {
@@ -93,6 +110,8 @@ namespace HwpAiSidebar
                         return json.Serialize(CmdSnapshot(d));
                     case "apply":
                         return json.Serialize(CmdApply(d));
+                    case "patch-text":
+                        return json.Serialize(CmdPatchText(d));
                     case "locate":
                         return json.Serialize(CmdLocate(d));
                     case "selection":
@@ -182,11 +201,23 @@ namespace HwpAiSidebar
         private static Dictionary<string, object> Dispatch(string cmd, Dictionary<string, string> opts)
         {
             string c = (cmd ?? "").Trim().ToLowerInvariant();
+            // 앞 명령이 승인창 등으로 막혀 있던 동안 호출한 쪽이 이미 포기한 명령은 실행하지 않는다
+            if (IsPastDeadline(opts))
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", false },
+                    { "code", "HWP_EXPIRED" },
+                    { "error", "\uD55C\uAE00\uC774 \uB2E4\uB978 \uC791\uC5C5\uC73C\uB85C \uBA48\uCDB0 \uC788\uC5B4 \uC2DC\uAC04\uC774 \uC9C0\uB09C \uC694\uCCAD\uC744 \uC2E4\uD589\uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4." }
+                };
+            }
             switch (c)
             {
                 case "status": return CmdStatus();
+                case "doc-state": return CmdDocState(opts);
                 case "snapshot": return CmdSnapshot(opts);
                 case "apply": return CmdApply(opts);
+                case "patch-text": return CmdPatchText(opts);
                 case "locate": return CmdLocate(opts);
                 case "selection": return CmdSelection(opts);
                 case "register-module": return CmdRegisterModule(opts);
@@ -197,6 +228,19 @@ namespace HwpAiSidebar
                         { "error", "Unknown command: " + c }
                     };
             }
+        }
+
+        private static string Opt(Dictionary<string, string> opts, string key)
+        {
+            return opts.ContainsKey(key) ? (opts[key] ?? "").Trim() : "";
+        }
+
+        private static bool IsPastDeadline(Dictionary<string, string> opts)
+        {
+            long deadline;
+            if (!long.TryParse(Opt(opts, "deadline-ms"), out deadline) || deadline <= 0) return false;
+            long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+            return now > deadline;
         }
 
         private static bool IsHangulInstalled()
@@ -436,6 +480,7 @@ namespace HwpAiSidebar
             dynamic hwp = item.Hwp;
             string docPath = "";
             string docFormat = "";
+            string docId = "";
             bool isModified = false;
 
             object docs = null;
@@ -451,6 +496,7 @@ namespace HwpAiSidebar
                         docPath = SafeStr(() => ((dynamic)doc).FullName);
                         if (string.IsNullOrEmpty(docPath)) docPath = SafeStr(() => ((dynamic)doc).Path);
                         docFormat = SafeStr(() => ((dynamic)doc).Format);
+                        docId = SafeStr(() => ((dynamic)doc).DocumentID);
                         isModified = SafeBool(() => ((dynamic)doc).Modified);
                     }
                 }
@@ -488,6 +534,7 @@ namespace HwpAiSidebar
                 { "docPath", docPath },
                 { "docName", docName },
                 { "format", docFormat },
+                { "docId", docId },
                 { "isModified", isModified },
                 { "pageCount", SafeInt(() => hwp.PageCount) },
                 { "hasSelection", hasSelection }
@@ -544,10 +591,177 @@ namespace HwpAiSidebar
             if (allItems.Count == 0)
                 throw new InvalidOperationException("\uC2E4\uD589 \uC911\uC778 \uD55C\uCEF4\uC624\uD53C\uC2A4 \uD55C\uAE00 \uCC3D\uC744 \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uD55C\uAE00\uC744 \uBA3C\uC800 \uC5F4\uACE0 \uAD8C\uD55C(\uC77C\uBC18/\uAD00\uB9AC\uC790)\uC774 \uAC19\uC740\uC9C0 \uD655\uC778\uD574 \uC8FC\uC138\uC694.");
 
+            // 창 순번은 다른 한글 창이 열리고 닫히면 바뀌므로 창 핸들이 있으면 그것으로만 고른다
+            long hwnd;
+            if (long.TryParse(Opt(opts, "hwnd"), out hwnd) && hwnd != 0)
+            {
+                foreach (var it in allItems)
+                {
+                    if (SafeHwnd(it.Hwp) == hwnd) return it;
+                }
+                // 같은 문서를 새 창에서 다시 연 경우
+                string expectedPath = Opt(opts, "expected-path");
+                if (!string.IsNullOrEmpty(expectedPath))
+                {
+                    var same = new List<RotHwp>();
+                    foreach (var it in allItems)
+                    {
+                        if (SamePath(Convert.ToString(DescribeInstance(it)["docPath"]), expectedPath)) same.Add(it);
+                    }
+                    if (same.Count == 1) return same[0];
+                }
+                throw new InvalidOperationException("\uBD88\uB7EC\uC628 \uBB38\uC11C\uC758 \uD55C\uAE00 \uCC3D\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uBB38\uC11C\uB97C \uB2E4\uC2DC \uC5F4\uACE0 [\uB2E4\uC2DC \uBD88\uB7EC\uC624\uAE30]\uB97C \uB20C\uB7EC \uC8FC\uC138\uC694.");
+            }
+
             int idx = 0;
             if (opts.ContainsKey("index")) int.TryParse(opts["index"], out idx);
-            if (idx < 0 || idx >= allItems.Count) idx = 0;
+            if (idx < 0 || idx >= allItems.Count)
+                throw new InvalidOperationException("\uC120\uD0DD\uD55C \uD55C\uAE00 \uCC3D\uC774 \uB2EB\uD614\uAC70\uB098 \uC21C\uC11C\uAC00 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4. \uD55C\uAE00 \uCC3D\uC744 \uB2E4\uC2DC \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");
             return allItems[idx];
+        }
+
+        private static bool SamePath(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
+            catch { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+        }
+
+        private static void VerifyDocumentIdentity(Dictionary<string, string> opts, Dictionary<string, object> info)
+        {
+            if (string.Equals(Opt(opts, "force"), "true", StringComparison.OrdinalIgnoreCase)) return;
+            string docPath = Convert.ToString(info["docPath"]);
+            string docName = Convert.ToString(info["docName"]);
+            string docId = Convert.ToString(info["docId"]);
+            string expectedPath = Opt(opts, "expected-path");
+            string expectedName = Opt(opts, "expected-name");
+            string expectedDocId = Opt(opts, "expected-doc-id");
+
+            bool same = true;
+            if (!string.IsNullOrEmpty(expectedPath)) same = SamePath(docPath, expectedPath);
+            else
+            {
+                // 저장 전 문서는 이름이 모두 같으므로 한글이 매긴 문서 번호까지 확인한다
+                if (!string.IsNullOrEmpty(expectedName)) same = string.Equals(docName, expectedName, StringComparison.OrdinalIgnoreCase);
+                if (same && !string.IsNullOrEmpty(expectedDocId)) same = string.Equals(docId, expectedDocId, StringComparison.Ordinal);
+            }
+            if (same) return;
+            if (string.IsNullOrEmpty(expectedName)) expectedName = Path.GetFileName(expectedPath);
+            throw new InvalidOperationException(
+                "\uD604\uC7AC \uC5F4\uB9B0 \uD55C\uAE00 \uBB38\uC11C(" + (string.IsNullOrEmpty(docName) ? "\uC81C\uBAA9 \uC5C6\uC74C" : docName) +
+                ")\uAC00 \uBD88\uB7EC\uC628 \uAC80\uD1A0 \uBB38\uC11C(" + expectedName + ")\uC640 \uB2E4\uB985\uB2C8\uB2E4. \uC6D0\uB798 \uBB38\uC11C\uB97C \uD65C\uC131\uD654\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694."
+            );
+        }
+
+        /// 본문 텍스트 지문. 읽지 못하면 빈 문자열(비교 생략)
+        private static string ComputeTextHash(dynamic hwp)
+        {
+            try
+            {
+                var raw = hwp.GetTextFile("TEXT", "");
+                if (raw == null) return "";
+                string text = Convert.ToString(raw);
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
+                }
+            }
+            catch { return ""; }
+        }
+
+        private static readonly HashSet<long> slowFormatHash = new HashSet<long>();
+        private const long FormatHashMaxFileBytes = 8L * 1024 * 1024;
+
+        /// 글자색·문단모양까지 포함한 본문 지문. 그림이 많은 문서는 오래 걸리므로 건너뛰고 빈 문자열을 돌려준다
+        private static string ComputeFormatHash(dynamic hwp, string docPath)
+        {
+            long hwnd = SafeHwnd(hwp);
+            if (slowFormatHash.Contains(hwnd)) return "";
+            try
+            {
+                if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath) && new FileInfo(docPath).Length > FormatHashMaxFileBytes) return "";
+                var sw = Stopwatch.StartNew();
+                var raw = hwp.GetTextFile("HWPML2X", "");
+                if (raw == null) return "";
+                string xml = Convert.ToString(raw);
+                // 커서 위치와 문서 요약(저장 시각 등)은 본문이 아니다
+                xml = System.Text.RegularExpressions.Regex.Replace(xml, "<CARETPOS[^>]*>|<DOCSUMMARY>.*?</DOCSUMMARY>", "", System.Text.RegularExpressions.RegexOptions.Singleline);
+                // 표·칸 높이는 한글이 화면에 그릴 때 다시 계산하므로 손대지 않아도 값이 바뀐다
+                xml = System.Text.RegularExpressions.Regex.Replace(xml, "(<(?:SIZE|CELL)\\b[^>]*?) Height=\"\\d+\"", "$1");
+                string hash;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    hash = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(xml))).Replace("-", "").ToLowerInvariant();
+                }
+                if (sw.ElapsedMilliseconds > 1500) slowFormatHash.Add(hwnd);
+                return hash;
+            }
+            catch { return ""; }
+        }
+
+        /// 읽기 전용·배포용 문서는 지우기가 무시돼 본문이 두 벌이 될 수 있으므로 시작 전에 막는다
+        private static void EnsureEditable(dynamic hwp)
+        {
+            int mode;
+            try { mode = Convert.ToInt32(hwp.EditMode); } catch { return; }
+            if (mode == 0 || mode == 16)
+                throw new InvalidOperationException("\uD55C\uAE00 \uBB38\uC11C\uAC00 \uC77D\uAE30 \uC804\uC6A9\uC73C\uB85C \uC5F4\uB824 \uC788\uC5B4 \uBC18\uC601\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uB2E4\uB978 \uCC3D\uC5D0\uC11C \uAC19\uC740 \uBB38\uC11C\uB97C \uC5F4\uC5B4 \uB450\uC5C8\uB2E4\uBA74 \uB2EB\uACE0, \uD3B8\uC9D1 \uAC00\uB2A5\uD55C \uC0C1\uD0DC\uB85C \uB2E4\uC2DC \uC5F4\uC5B4 \uC8FC\uC138\uC694.");
+        }
+
+        private static Dictionary<string, object> CmdDocState(Dictionary<string, string> opts)
+        {
+            List<RotHwp> allItems = null;
+            try
+            {
+                var item = SelectInstance(opts, out allItems);
+                var info = DescribeInstance(item);
+                VerifyDocumentIdentity(opts, info);
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "hwnd", info["hwnd"] },
+                    { "isModified", info["isModified"] },
+                    { "textHash", ComputeTextHash(item.Hwp) }
+                };
+            }
+            finally
+            {
+                ReleaseRotList(allItems);
+            }
+        }
+
+        /// 원본 백업. 저장하지 않은 수정이 있으면 디스크 파일과 별도로 지금 본문도 남긴다.
+        /// requireLive: 본문 전체를 바꾸는 작업 — 현재 본문을 남기지 못하면 작업을 중단시킨다.
+        private static string BackupDocument(dynamic hwp, Dictionary<string, object> info, string backupDir, bool skip, bool requireLive)
+        {
+            string docPath = Convert.ToString(info["docPath"]);
+            string docName = Convert.ToString(info["docName"]);
+            bool onDisk = !string.IsNullOrEmpty(docPath) && File.Exists(docPath);
+            bool needLive = !onDisk || Convert.ToBoolean(info["isModified"]);
+            string stem = Path.GetFileNameWithoutExtension(string.IsNullOrEmpty(docName) ? "document" : docName);
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
+            string backupPath = "";
+
+            if (!skip && onDisk)
+            {
+                backupPath = Path.Combine(backupDir, stem + "_backup_" + stamp + Path.GetExtension(docPath));
+                File.Copy(docPath, backupPath, true);
+            }
+            if (needLive && (requireLive || !skip))
+            {
+                string livePath = Path.Combine(backupDir, stem + "_backup_" + stamp + "_\uD3B8\uC9D1\uC911.hwpx");
+                try
+                {
+                    SaveBlockAsHwpx(hwp, livePath);
+                    backupPath = livePath;
+                }
+                catch (Exception ex)
+                {
+                    if (requireLive)
+                        throw new InvalidOperationException("\uC800\uC7A5\uD558\uC9C0 \uC54A\uC740 \uD604\uC7AC \uBCF8\uBB38\uC744 \uBC31\uC5C5\uD558\uC9C0 \uBABB\uD574 \uBC18\uC601\uC744 \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4. \uD55C\uAE00\uC5D0\uC11C \uBB38\uC11C\uB97C \uC800\uC7A5\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694. (" + ex.Message + ")");
+                }
+            }
+            return backupPath;
         }
 
         private static void ConvertHwpToHwpxHidden(string srcHwpPath, string outHwpxPath)
@@ -576,22 +790,17 @@ namespace HwpAiSidebar
 
         private static void SaveBlockAsHwpx(dynamic hwp, string outHwpxPath)
         {
-            object list = 0, para = 0, pos = 0;
-            bool hasPos = false;
-            try
-            {
-                var p = hwp.GetPos();
-                if (p != null)
-                {
-                    list = p[0];
-                    para = p[1];
-                    pos = p[2];
-                    hasPos = true;
-                }
-            }
-            catch { }
+            object savedPos = null;
+            try { savedPos = hwp.GetPosBySet(); } catch { }
 
+            // 커서가 표 칸 안에 있으면 SelectAll 이 그 칸만 선택하므로 본문 처음으로 나간 뒤 선택한다
+            try { hwp.Run("Cancel"); } catch { }
+            hwp.SetPos(0, 0, 0);
             hwp.Run("SelectAll");
+            int sL, sP, sPos, eL, eP, ePos, selMode;
+            if (TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode)
+                && (sL != 0 || sP != 0 || eL != 0))
+                throw new InvalidOperationException("\uD55C\uAE00 \uBCF8\uBB38 \uC804\uCCB4\uB97C \uC120\uD0DD\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uD55C\uAE00\uC5D0\uC11C \uBCF8\uBB38\uC744 \uD55C \uBC88 \uD074\uB9AD\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.");
             try
             {
                 dynamic act = hwp.HAction;
@@ -605,9 +814,10 @@ namespace HwpAiSidebar
             finally
             {
                 try { hwp.Run("Cancel"); } catch { }
-                if (hasPos)
+                if (savedPos != null)
                 {
-                    try { hwp.SetPos(list, para, pos); } catch { }
+                    try { hwp.SetPosBySet(savedPos); } catch { }
+                    ReleaseCom(savedPos);
                 }
             }
 
@@ -684,6 +894,8 @@ namespace HwpAiSidebar
                     { "sourceName", docName },
                     { "sourceExt", ext },
                     { "wasModified", isModified },
+                    { "textHash", ComputeTextHash(hwp) },
+                    { "formatHash", ComputeFormatHash(hwp, docPath) },
                     { "method", method },
                     { "securityModuleRegistered", secOk },
                     { "instance", info }
@@ -721,53 +933,34 @@ namespace HwpAiSidebar
                 string docPath = Convert.ToString(info["docPath"]);
                 string docName = Convert.ToString(info["docName"]);
 
-                bool forceApply = opts.ContainsKey("force") && string.Equals(opts["force"], "true", StringComparison.OrdinalIgnoreCase);
-                string expectedPath = opts.ContainsKey("expected-path") ? (opts["expected-path"] ?? "").Trim() : "";
-                string expectedName = opts.ContainsKey("expected-name") ? (opts["expected-name"] ?? "").Trim() : "";
-                if (!forceApply)
+                VerifyDocumentIdentity(opts, info);
+                EnsureEditable(hwp);
+
+                // 본문 전체를 바꾸는 방식이므로, 불러온 뒤 사용자가 직접 고친 내용이 있으면 덮어쓰지 않는다
+                string expectedHash = Opt(opts, "expected-text-hash");
+                string currentHash = string.IsNullOrEmpty(expectedHash) ? "" : ComputeTextHash(hwp);
+                string expectedFormat = Opt(opts, "expected-format-hash");
+                string currentFormat = string.IsNullOrEmpty(expectedFormat) ? "" : ComputeFormatHash(hwp, docPath);
+                if (!string.IsNullOrEmpty(expectedFormat) && string.IsNullOrEmpty(currentFormat))
                 {
-                    if (!string.IsNullOrEmpty(expectedPath))
+                    return new Dictionary<string, object> { { "ok", false }, { "code", "HWP_CONFIRM" }, { "error", "\uC11C\uC2DD \uBCC0\uACBD \uC5EC\uBD80\uB97C \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." } };
+                }
+                bool textChanged = !string.IsNullOrEmpty(currentHash) && currentHash != expectedHash;
+                bool dirtied = Opt(opts, "expected-clean") == "true" && Convert.ToBoolean(info["isModified"]);
+                if (textChanged || dirtied || currentFormat != expectedFormat)
+                {
+                    return new Dictionary<string, object>
                     {
-                        string normCur = string.IsNullOrEmpty(docPath) ? "" : Path.GetFullPath(docPath);
-                        string normExp = Path.GetFullPath(expectedPath);
-                        if (!string.Equals(normCur, normExp, StringComparison.OrdinalIgnoreCase))
-                        {
-                            throw new InvalidOperationException(
-                                "\uD604\uC7AC \uC5F4\uB9B0 \uD55C\uAE00 \uBB38\uC11C(" + (string.IsNullOrEmpty(docName) ? "\uC81C\uBAA9 \uC5C6\uC74C" : docName) +
-                                ")\uAC00 \uBD88\uB7EC\uC628 \uAC80\uD1A0 \uBB38\uC11C(" + (string.IsNullOrEmpty(expectedName) ? Path.GetFileName(expectedPath) : expectedName) +
-                                ")\uC640 \uB2E4\uB985\uB2C8\uB2E4. \uC6D0\uB798 \uBB38\uC11C\uB97C \uD65C\uC131\uD654\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694."
-                            );
-                        }
-                    }
-                    else if (!string.IsNullOrEmpty(expectedName) && !string.Equals(docName, expectedName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidOperationException(
-                            "\uD604\uC7AC \uC5F4\uB9B0 \uD55C\uAE00 \uBB38\uC11C(" + (string.IsNullOrEmpty(docName) ? "\uC81C\uBAA9 \uC5C6\uC74C" : docName) +
-                            ")\uAC00 \uBD88\uB7EC\uC628 \uAC80\uD1A0 \uBB38\uC11C(" + expectedName +
-                            ")\uC640 \uB2E4\uB985\uB2C8\uB2E4. \uC6D0\uB798 \uBB38\uC11C\uB97C \uD65C\uC131\uD654\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694."
-                        );
-                    }
+                        { "ok", false },
+                        { "code", "HWP_EDITED" },
+                        { "error", "\uBD88\uB7EC\uC628 \uB4A4 \uD55C\uAE00\uC5D0\uC11C \uC9C1\uC811 \uC218\uC815\uD55C \uB0B4\uC6A9\uC774 \uC788\uC5B4, \uB36E\uC5B4\uC4F0\uC9C0 \uC54A\uB3C4\uB85D \uBC18\uC601\uC744 \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4. [\uB2E4\uC2DC \uBD88\uB7EC\uC624\uAE30] \uD6C4 \uBC18\uC601\uD574 \uC8FC\uC138\uC694." }
+                    };
                 }
 
                 string stem = Path.GetFileNameWithoutExtension(string.IsNullOrEmpty(docName) ? "document" : docName);
                 string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-
-                string backupPath = "";
-                bool skipBackup = opts.ContainsKey("skip-backup") && string.Equals(opts["skip-backup"], "true", StringComparison.OrdinalIgnoreCase);
-                if (!skipBackup)
-                {
-                    if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath))
-                    {
-                        string ext = Path.GetExtension(docPath);
-                        backupPath = Path.Combine(backupDir, stem + "_backup_" + stamp + ext);
-                        File.Copy(docPath, backupPath, true);
-                    }
-                    else
-                    {
-                        backupPath = Path.Combine(backupDir, stem + "_backup_" + stamp + ".hwpx");
-                        try { SaveBlockAsHwpx(hwp, backupPath); } catch { backupPath = ""; }
-                    }
-                }
+                bool skipBackup = string.Equals(Opt(opts, "skip-backup"), "true", StringComparison.OrdinalIgnoreCase);
+                string backupPath = BackupDocument(hwp, info, backupDir, skipBackup, true);
 
                 string appliedPath = docPath;
 
@@ -776,9 +969,28 @@ namespace HwpAiSidebar
                     string ext = !string.IsNullOrEmpty(docPath) ? Path.GetExtension(docPath).ToLowerInvariant() : "";
                     if (!string.IsNullOrEmpty(docPath) && ext == ".hwpx")
                     {
-                        hwp.Clear(1);
-                        File.Copy(inPath, docPath, true);
-                        bool reopened = Convert.ToBoolean(hwp.Open(docPath, "HWPX", "forceopen:true;versionwarning:false"));
+                        // 문서를 닫기 전에 같은 폴더에 먼저 써서 용량·권한 문제를 확인한다
+                        string staged = docPath + ".ai-sidebar.tmp";
+                        File.Copy(inPath, staged, true);
+                        bool reopened = false;
+                        try
+                        {
+                            hwp.Clear(1);
+                            try
+                            {
+                                File.Copy(staged, docPath, true);
+                            }
+                            catch
+                            {
+                                try { hwp.Open(docPath, "HWPX", "forceopen:true;versionwarning:false"); } catch { }
+                                throw;
+                            }
+                            reopened = Convert.ToBoolean(hwp.Open(docPath, "HWPX", "forceopen:true;versionwarning:false"));
+                        }
+                        finally
+                        {
+                            try { File.Delete(staged); } catch { }
+                        }
                         if (!reopened)
                             throw new InvalidOperationException("\uC218\uC815\uBCF8 \uD30C\uC77C\uC744 \uD55C\uAE00\uC5D0\uC11C \uB2E4\uC2DC \uC5F4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uBC31\uC5C5 \uD30C\uC77C: " + backupPath);
                         appliedPath = docPath;
@@ -800,11 +1012,17 @@ namespace HwpAiSidebar
                     try { hwp.SetPos(0, 0, 0); } catch { }
                     hwp.Run("SelectAll");
                     hwp.Run("Delete");
+                    if (HasSelection(hwp))
+                    {
+                        try { hwp.Run("Cancel"); } catch { }
+                        throw new InvalidOperationException("\uD55C\uAE00\uC5D0\uC11C \uAE30\uC874 \uBCF8\uBB38\uC744 \uC9C0\uC6B8 \uC218 \uC5C6\uC5B4 \uBC18\uC601\uC744 \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4. \uBB38\uC11C\uAC00 \uD3B8\uC9D1 \uAC00\uB2A5\uD55C \uC0C1\uD0DC\uC778\uC9C0 \uD655\uC778\uD574 \uC8FC\uC138\uC694.");
+                    }
                     dynamic act = hwp.HAction;
                     dynamic pset = hwp.HParameterSet.HInsertFile;
                     act.GetDefault("InsertFile", pset.HSet);
                     pset.filename = inPath;
-                    try { pset.KeepSection = 0; } catch { }
+                    // 1 이면 비워 둔 기존 구역 뒤에 새 구역으로 붙어 맨 앞에 빈 쪽이 생긴다. 0 이어도 삽입본의 구역 구성은 그대로 들어온다
+                    pset.KeepSection = 0;
                     try { pset.KeepCharshape = 1; } catch { }
                     try { pset.KeepParashape = 1; } catch { }
                     try { pset.KeepStyle = 1; } catch { }
@@ -875,6 +1093,9 @@ namespace HwpAiSidebar
                     { "mode", mode },
                     { "backupPath", backupPath },
                     { "appliedPath", appliedPath },
+                    { "hwnd", SafeHwnd(hwp) },
+                    { "textHash", ComputeTextHash(hwp) },
+                    { "formatHash", ComputeFormatHash(hwp, appliedPath) },
                     { "located", located }
                 };
             }
@@ -975,7 +1196,7 @@ namespace HwpAiSidebar
             return list;
         }
 
-        private static bool ExecRepeatFind(dynamic hwp, string searchText, int direction)
+        private static bool ExecRepeatFind(dynamic hwp, string searchText, int direction, bool matchCase = false)
         {
             if (string.IsNullOrEmpty(searchText)) return false;
             try
@@ -986,7 +1207,7 @@ namespace HwpAiSidebar
                 pset.FindString = searchText;
                 try { pset.Direction = direction; } catch { }
                 try { pset.IgnoreMessage = 1; } catch { }
-                try { pset.MatchCase = 0; } catch { }
+                try { pset.MatchCase = matchCase ? 1 : 0; } catch { }
                 try { pset.WholeWordOnly = 0; } catch { }
                 try { pset.SeveralWords = 0; } catch { }
                 try { pset.FindType = 1; } catch { }
@@ -1032,7 +1253,7 @@ namespace HwpAiSidebar
                 hwp.SetPos(list, para, 0);
                 hwp.Run("MoveSelParaEnd");
                 var raw = hwp.GetTextFile("TEXT", "saveblock");
-                return raw == null ? "" : Convert.ToString(raw);
+                return raw == null ? "" : DecodeEntities(Convert.ToString(raw));
             }
             catch
             {
@@ -1040,7 +1261,47 @@ namespace HwpAiSidebar
             }
         }
 
-        private static bool FindNthForwardFrom(dynamic hwp, string searchText, int nth, bool fromDocBegin, bool exactCell, out int matchedSteps)
+        private static bool strictFindRetried;
+
+        private static bool HasSelection(dynamic hwp)
+        {
+            int a, b, c, d, e, f, m;
+            return TryGetSelectionRange(hwp, out a, out b, out c, out d, out e, out f, out m);
+        }
+
+        private static void GetCaretPos(dynamic hwp, out int list, out int para, out int pos)
+        {
+            list = para = pos = 0;
+            object set = null;
+            try
+            {
+                set = hwp.GetPosBySet();
+                list = Convert.ToInt32(((dynamic)set).Item("List"));
+                para = Convert.ToInt32(((dynamic)set).Item("Para"));
+                pos = Convert.ToInt32(((dynamic)set).Item("Pos"));
+            }
+            catch { }
+            finally { ReleaseCom(set); }
+        }
+
+        private static bool IsMemoList(dynamic hwp, int list, Dictionary<int, bool> cache)
+        {
+            if (list == 0) return false;
+            bool isMemo;
+            if (cache.TryGetValue(list, out isMemo)) return isMemo;
+            object ctrl = null;
+            try
+            {
+                ctrl = hwp.ParentCtrl;
+                isMemo = ctrl != null && Convert.ToString(((dynamic)ctrl).CtrlID) == "%%me";
+            }
+            catch { isMemo = false; }
+            finally { ReleaseCom(ctrl); }
+            cache[list] = isMemo;
+            return isMemo;
+        }
+
+        private static bool FindNthForwardFrom(dynamic hwp, string searchText, int nth, bool fromDocBegin, bool exactCell, out int matchedSteps, bool strict = false)
         {
             matchedSteps = 0;
             if (string.IsNullOrEmpty(searchText)) return false;
@@ -1056,16 +1317,33 @@ namespace HwpAiSidebar
             int prevSL = -1, prevSP = -1, prevSPos = -1;
             int prevEL = -1, prevEP = -1, prevEPos = -1;
             var seenPositions = new HashSet<string>(StringComparer.Ordinal);
+            var memoLists = new Dictionary<int, bool>();
             bool anyMatched = false;
-            int maxScans = exactCell ? Math.Max(80, target * 25) : target + 4;
+            int maxScans = exactCell ? (strict ? Math.Max(400, target * 60) : Math.Max(80, target * 25)) : target + 4;
+
+            int startL = 0, startP = 0, startPos = 0;
+            if (strict)
+            {
+                strictFindRetried = false;
+                if (!fromDocBegin) GetCaretPos(hwp, out startL, out startP, out startPos);
+            }
 
             for (int scan = 1; scan <= maxScans; scan++)
             {
-                bool ok = ExecRepeatFind(hwp, searchText, 0);
+                bool ok = ExecRepeatFind(hwp, searchText, 0, strict);
+                if (strict && ok && !HasSelection(hwp))
+                {
+                    // 문서 끝에 닿으면 선택 없이 true 를 돌려준다. 첫 탐색에서는 직전 탐색의 상태가 남은 것일 수 있어
+                    // 시작 위치에서 한 번만 다시 찾고, 그 뒤에는 '더 없음'으로 본다
+                    if (scan > 1) return false;
+                    strictFindRetried = true;
+                    try { hwp.SetPos(startL, startP, startPos); } catch { }
+                    ok = ExecRepeatFind(hwp, searchText, 0, true) && HasSelection(hwp);
+                }
                 if (!ok)
                 {
                     // 첫 시도(문서 시작)에서 Direction=0으로 못 찾으면 Direction=2(전체) 폴백
-                    if (scan == 1 && fromDocBegin)
+                    if (scan == 1 && fromDocBegin && !strict)
                     {
                         ok = ExecRepeatFind(hwp, searchText, 2);
                     }
@@ -1075,12 +1353,17 @@ namespace HwpAiSidebar
                 int sL, sP, sPos, eL, eP, ePos, selMode;
                 bool hasSel = TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode);
 
+                // 문서 처음으로 되돌아가 시작 위치보다 앞에서 찾은 결과는 쓰지 않는다
+                if (strict && !fromDocBegin && hasSel
+                    && ((sL == startL && (sP < startP || (sP == startP && sPos < startPos))) || (sL > 0 && sL < startL && !IsMemoList(hwp, sL, memoLists))))
+                    return false;
+
                 // 같은 위치에서 제자리걸음한 경우 선택 끝으로 커서를 옮긴 뒤 한 번 더 앞으로 탐색
                 if (scan > 1 && hasSel && sL == prevSL && sP == prevSP && sPos == prevSPos)
                 {
                     try { hwp.Run("Cancel"); } catch { }
                     try { hwp.SetPos(prevEL, prevEP, prevEPos); } catch { }
-                    if (!ExecRepeatFind(hwp, searchText, 0)) break;
+                    if (!ExecRepeatFind(hwp, searchText, 0, strict)) break;
                     hasSel = TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode);
                     if (hasSel && sL == prevSL && sP == prevSP && sPos == prevSPos) break;
                 }
@@ -1091,15 +1374,30 @@ namespace HwpAiSidebar
                     if (!seenPositions.Add(posKey)) break;
                     prevSL = sL; prevSP = sP; prevSPos = sPos;
                     prevEL = eL; prevEP = eP; prevEPos = ePos;
+
+                    // 메모 내용(→ 「수정문」 등)은 본문이 아니므로 순번에 넣지 않는다
+                    if (IsMemoList(hwp, sL, memoLists))
+                    {
+                        maxScans++;
+                        try { hwp.Run("Cancel"); } catch { }
+                        try { hwp.SetPos(eL, eP, ePos); } catch { }
+                        continue;
+                    }
                 }
 
                 if (exactCell)
                 {
                     bool isExact = false;
-                    if (hasSel && sL == eL && sP == eP && sPos <= 4)
+                    if (hasSel && sL == eL && sP == eP && (strict || sPos <= 4))
                     {
                         string cellText = NormalizeCellText(GetParagraphTextAt(hwp, sL, sP));
-                        isExact = string.Equals(cellText, normSearch, StringComparison.OrdinalIgnoreCase);
+                        isExact = string.Equals(cellText, normSearch, strict ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+                        if (!isExact && strict && sPos == 0 && cellText.EndsWith(normSearch, StringComparison.Ordinal))
+                        {
+                            // 자동 번호만 덧붙은 칸: 찾은 범위가 문단 전체와 같으면 같은 칸이다
+                            int pL, pP, pPos, qL, qP, qPos, pMode;
+                            isExact = TryGetSelectionRange(hwp, out pL, out pP, out pPos, out qL, out qP, out qPos, out pMode) && qP == eP && qPos == ePos;
+                        }
                     }
                     if (!isExact)
                     {
@@ -1115,7 +1413,7 @@ namespace HwpAiSidebar
                     {
                         try { hwp.Run("Cancel"); } catch { }
                         try { hwp.SetPos(sL, sP, sPos); } catch { }
-                        ExecRepeatFind(hwp, searchText, 0);
+                        ExecRepeatFind(hwp, searchText, 0, strict);
                     }
                 }
 
@@ -1133,6 +1431,8 @@ namespace HwpAiSidebar
                 }
             }
 
+            // 본문을 고치는 탐색은 정확히 N번째가 아니면 실패로 처리한다(가까운 다른 위치로 대신하지 않음)
+            if (strict) return false;
             if (anyMatched && matchedSteps < target && matchedSteps > 0 && fromDocBegin)
             {
                 int dummy;
@@ -1159,16 +1459,16 @@ namespace HwpAiSidebar
             return true;
         }
 
-        private static bool TryLocateHop(dynamic hwp, string hopText, int hopOcc, bool fromDocBegin, out int endL, out int endP, out int endPos)
+        private static bool TryLocateHop(dynamic hwp, string hopText, int hopOcc, bool fromDocBegin, out int endL, out int endP, out int endPos, bool strict = false)
         {
             endL = endP = endPos = 0;
             if (string.IsNullOrEmpty(hopText)) return false;
-            var cands = BuildLocateCandidates(hopText);
+            List<string> cands = strict ? StrictCandidates(hopText) : BuildLocateCandidates(hopText);
             foreach (string cand in cands)
             {
                 if (cand.Length < 3) continue;
                 int steps;
-                if (FindNthForwardFrom(hwp, cand, hopOcc, fromDocBegin, false, out steps))
+                if (FindNthForwardFrom(hwp, cand, hopOcc, fromDocBegin, false, out steps, strict))
                 {
                     if (TryAdvanceToSelectionEnd(hwp, out endL, out endP, out endPos))
                     {
@@ -1267,6 +1567,26 @@ namespace HwpAiSidebar
             return false;
         }
 
+        private static List<IntPtr> FreezeChildRedraw(IntPtr topHwnd)
+        {
+            var frozen = new List<IntPtr>();
+            if (topHwnd == IntPtr.Zero || IsIconic(topHwnd)) return frozen;
+            try
+            {
+                EnumChildWindows(topHwnd, (child, lParam) =>
+                {
+                    if (child != IntPtr.Zero && IsWindowVisible(child))
+                    {
+                        SendMessage(child, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                        frozen.Add(child);
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return frozen;
+        }
+
         private static bool LocateInHwp(
             dynamic hwp,
             string rawNeedle,
@@ -1304,118 +1624,572 @@ namespace HwpAiSidebar
             int targetAfterHopsOcc = afterHopsOccurrence < 1 ? 1 : afterHopsOccurrence;
             int targetAfterHop1Occ = afterHop1Occurrence < 1 ? 1 : afterHop1Occurrence;
 
+            // 탐색 실패 시 원위치 복원을 위해 현재 커서 저장
+            object origList = 0, origPara = 0, origPos = 0;
+            bool hasOrigPos = false;
+            try
+            {
+                var p = hwp.GetPos();
+                if (p != null)
+                {
+                    origList = p[0];
+                    origPara = p[1];
+                    origPos = p[2];
+                    hasOrigPos = true;
+                }
+            }
+            catch { }
+
+            long topHwndVal = SafeHwnd(hwp);
+            IntPtr topPtr = topHwndVal != 0 ? new IntPtr(topHwndVal) : IntPtr.Zero;
+            // 첫 페이지 이동 및 중간 앵커 탐색 동안 자식 뷰 리페인트를 잠궈 화면 깜빡임 없이 바로 이동한 것처럼 표시
+            List<IntPtr> frozenChildren = FreezeChildRedraw(topPtr);
+
             bool found = false;
+            bool hasFinalSel = false;
+            int fSL = 0, fSP = 0, fSPos = 0, fEL = 0, fEP = 0, fEPos = 0, fMode = 0;
 
-            // 1) 문서 내 유일한 같은 문단 문맥(contextOccurrence == 1)이 있으면 1회 탐색으로 가장 정확하게 이동
-            if (!string.IsNullOrEmpty(context) && (string.IsNullOrEmpty(needle) || context.Length > needle.Length) && targetCtxOcc == 1)
+            try
             {
-                found = TryLocateViaContext(hwp, needle, context, targetCtxOcc, targetInCtxOcc, out matchedNeedle);
-            }
-
-            // 2) 표 셀("55", "23.8" 등)이나 반복 문맥은 직전 앵커(표 제목/고유 문단 -> 행 제목)를 거쳐 대상 셀로 정밀 이동
-            if (!found && !string.IsNullOrEmpty(needle) && (!string.IsNullOrEmpty(hop1) || !string.IsNullOrEmpty(hop2)))
-            {
-                if (!string.IsNullOrEmpty(hop1))
+                // 1) 문서 내 유일한 같은 문단 문맥(contextOccurrence == 1)이 있으면 1회 탐색으로 가장 정확하게 이동
+                if (!string.IsNullOrEmpty(context) && (string.IsNullOrEmpty(needle) || context.Length > needle.Length) && targetCtxOcc == 1)
                 {
-                    int h1L, h1P, h1Pos;
-                    if (TryLocateHop(hwp, hop1, targetHop1Occ, true, out h1L, out h1P, out h1Pos))
+                    found = TryLocateViaContext(hwp, needle, context, targetCtxOcc, targetInCtxOcc, out matchedNeedle);
+                }
+
+                // 2) 표 셀("55", "23.8" 등)이나 반복 문맥은 직전 앵커(표 제목/고유 문단 -> 행 제목)를 거쳐 대상 셀로 정밀 이동
+                if (!found && !string.IsNullOrEmpty(needle) && (!string.IsNullOrEmpty(hop1) || !string.IsNullOrEmpty(hop2)))
+                {
+                    if (!string.IsNullOrEmpty(hop1))
                     {
-                        if (!string.IsNullOrEmpty(hop2))
+                        int h1L, h1P, h1Pos;
+                        if (TryLocateHop(hwp, hop1, targetHop1Occ, true, out h1L, out h1P, out h1Pos))
                         {
-                            int h2L, h2P, h2Pos;
-                            if (TryLocateHop(hwp, hop2, targetHop2Occ, false, out h2L, out h2P, out h2Pos))
+                            if (!string.IsNullOrEmpty(hop2))
                             {
-                                found = TryLocateNeedleFromPos(hwp, h2L, h2P, h2Pos, needle, targetAfterHopsOcc, exactCell, out matchedNeedle);
+                                int h2L, h2P, h2Pos;
+                                if (TryLocateHop(hwp, hop2, targetHop2Occ, false, out h2L, out h2P, out h2Pos))
+                                {
+                                    found = TryLocateNeedleFromPos(hwp, h2L, h2P, h2Pos, needle, targetAfterHopsOcc, exactCell, out matchedNeedle);
+                                }
+                                if (!found)
+                                {
+                                    found = TryLocateNeedleFromPos(hwp, h1L, h1P, h1Pos, needle, targetAfterHop1Occ, exactCell, out matchedNeedle);
+                                }
                             }
-                            if (!found)
+                            else
                             {
-                                found = TryLocateNeedleFromPos(hwp, h1L, h1P, h1Pos, needle, targetAfterHop1Occ, exactCell, out matchedNeedle);
+                                found = TryLocateNeedleFromPos(hwp, h1L, h1P, h1Pos, needle, targetAfterHopsOcc, exactCell, out matchedNeedle);
                             }
                         }
-                        else
+                    }
+
+                    if (!found && !string.IsNullOrEmpty(hop2))
+                    {
+                        int h2L, h2P, h2Pos;
+                        if (TryLocateHop(hwp, hop2, targetHop2DocOcc, true, out h2L, out h2P, out h2Pos))
                         {
-                            found = TryLocateNeedleFromPos(hwp, h1L, h1P, h1Pos, needle, targetAfterHopsOcc, exactCell, out matchedNeedle);
+                            found = TryLocateNeedleFromPos(hwp, h2L, h2P, h2Pos, needle, targetAfterHopsOcc, exactCell, out matchedNeedle);
                         }
                     }
                 }
 
-                if (!found && !string.IsNullOrEmpty(hop2))
+                // 3) 반복 문맥(contextOccurrence > 1) 폴백
+                if (!found && !string.IsNullOrEmpty(context) && (string.IsNullOrEmpty(needle) || context.Length > needle.Length))
                 {
-                    int h2L, h2P, h2Pos;
-                    if (TryLocateHop(hwp, hop2, targetHop2DocOcc, true, out h2L, out h2P, out h2Pos))
-                    {
-                        found = TryLocateNeedleFromPos(hwp, h2L, h2P, h2Pos, needle, targetAfterHopsOcc, exactCell, out matchedNeedle);
-                    }
+                    found = TryLocateViaContext(hwp, needle, context, targetCtxOcc, targetInCtxOcc, out matchedNeedle);
                 }
-            }
 
-            // 3) 반복 문맥(contextOccurrence > 1) 폴백
-            if (!found && !string.IsNullOrEmpty(context) && (string.IsNullOrEmpty(needle) || context.Length > needle.Length))
-            {
-                found = TryLocateViaContext(hwp, needle, context, targetCtxOcc, targetInCtxOcc, out matchedNeedle);
-            }
-
-            // 4) 문단 선두 앵커(anchor — 수식·인라인 개체가 끼어 context 매칭이 실패한 경우)로 해당 문단 위치로 이동
-            if (!found && !string.IsNullOrEmpty(anchor))
-            {
-                var anchorCandidates = BuildLocateCandidates(anchor);
-                foreach (string aCand in anchorCandidates)
+                // 4) 문단 선두 앵커(anchor — 수식·인라인 개체가 끼어 context 매칭이 실패한 경우)로 해당 문단 위치로 이동
+                if (!found && !string.IsNullOrEmpty(anchor))
                 {
-                    if (aCand.Length < 3) continue;
-                    int steps;
-                    if (FindNthForward(hwp, aCand, targetAnchorOcc, out steps))
+                    var anchorCandidates = BuildLocateCandidates(anchor);
+                    foreach (string aCand in anchorCandidates)
                     {
-                        found = true;
-                        matchedNeedle = aCand;
-                        break;
-                    }
-                }
-            }
-
-            // 5) 앵커/문맥 탐색이 없거나 실패한 경우, 대상 문구의 정확한 N번째 출현 위치로 이동
-            if (!found && !string.IsNullOrEmpty(needle))
-            {
-                var candidates = BuildLocateCandidates(needle);
-                if (exactCell)
-                {
-                    foreach (string cand in candidates)
-                    {
+                        if (aCand.Length < 3) continue;
                         int steps;
-                        if (FindNthForwardFrom(hwp, cand, targetOcc, true, true, out steps))
+                        if (FindNthForward(hwp, aCand, targetAnchorOcc, out steps))
                         {
                             found = true;
-                            matchedNeedle = cand;
+                            matchedNeedle = aCand;
                             break;
                         }
                     }
                 }
-                if (!found)
+
+                // 5) 앵커/문맥 탐색이 없거나 실패한 경우, 대상 문구의 정확한 N번째 출현 위치로 이동
+                if (!found && !string.IsNullOrEmpty(needle))
                 {
-                    foreach (string cand in candidates)
+                    var candidates = BuildLocateCandidates(needle);
+                    if (exactCell)
                     {
-                        int steps;
-                        if (FindNthForward(hwp, cand, targetOcc, out steps))
+                        foreach (string cand in candidates)
                         {
-                            found = true;
-                            matchedNeedle = cand;
-                            break;
+                            int steps;
+                            if (FindNthForwardFrom(hwp, cand, targetOcc, true, true, out steps))
+                            {
+                                found = true;
+                                matchedNeedle = cand;
+                                break;
+                            }
+                        }
+                    }
+                    if (!found)
+                    {
+                        foreach (string cand in candidates)
+                        {
+                            int steps;
+                            if (FindNthForward(hwp, cand, targetOcc, out steps))
+                            {
+                                found = true;
+                                matchedNeedle = cand;
+                                break;
+                            }
                         }
                     }
                 }
+
+                if (found)
+                {
+                    hasFinalSel = TryGetSelectionRange(hwp, out fSL, out fSP, out fSPos, out fEL, out fEP, out fEPos, out fMode);
+                }
+                else if (hasOrigPos)
+                {
+                    // 못 찾았을 때는 첫 페이지에 머물지 않고 원래 커서 위치로 조용히 복원
+                    try { hwp.Run("Cancel"); } catch { }
+                    try { hwp.SetPos(origList, origPara, origPos); } catch { }
+                }
+            }
+            finally
+            {
+                // 자식 뷰 리페인트 잠금 해제
+                if (frozenChildren != null)
+                {
+                    foreach (IntPtr child in frozenChildren)
+                    {
+                        try { SendMessage(child, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero); } catch { }
+                    }
+                }
+                // 잠금 해제 직후 최종 위치에서 1회 재선택해 뷰포트가 대상 위치로 확실히 스크롤되도록 보장
+                if (found && hasFinalSel && !string.IsNullOrEmpty(matchedNeedle))
+                {
+                    try { hwp.Run("Cancel"); } catch { }
+                    try { hwp.SetPos(fSL, fSP, fSPos); } catch { }
+                    try { ExecRepeatFind(hwp, matchedNeedle, 0); } catch { }
+                }
+                if (topPtr != IntPtr.Zero)
+                {
+                    try
+                    {
+                        RedrawWindow(topPtr, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                    }
+                    catch { }
+                }
             }
 
-            if (focusWindow)
+            if (focusWindow && topPtr != IntPtr.Zero)
             {
-                long hwnd = SafeHwnd(hwp);
-                if (hwnd != 0)
-                {
-                    IntPtr ptr = new IntPtr(hwnd);
-                    if (IsIconic(ptr)) ShowWindow(ptr, SW_RESTORE);
-                    SetForegroundWindow(ptr);
-                }
+                if (IsIconic(topPtr)) ShowWindow(topPtr, SW_RESTORE);
+                SetForegroundWindow(topPtr);
             }
 
             return found;
+        }
+
+        private static string GetSelectedTextTrimmed(dynamic hwp)
+        {
+            try
+            {
+                var raw = hwp.GetTextFile("TEXT", "saveblock");
+                string text = raw == null ? "" : Convert.ToString(raw);
+                text = (text ?? "").Replace("\r\n", "\n").Replace("\r", "\n");
+                if (text.EndsWith("\n")) text = text.TrimEnd('\n');
+                return text;
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static string NormalizeSpecialSpacesOnly(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var sb = new StringBuilder(s.Length);
+            foreach (char ch in s)
+            {
+                if (ch == '\u00A0' || (ch >= '\u2000' && ch <= '\u200B') || ch == '\u202F' || ch == '\u205F' || ch == '\u3000' || ch == '\t')
+                    sb.Append(' ');
+                else
+                    sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        private static bool MatchesExpectedPatchSelection(string selectedText, string expectedFind, string expectedReplace)
+        {
+            if (string.Equals(selectedText, expectedFind, StringComparison.Ordinal)) return true;
+            if (selectedText == null || expectedFind == null) return false;
+            // 특수 공백이 일반 공백으로 내보내지는 경우에만 동일 길이 비교 허용 (단, 공백만 바꾸는 수정은 정확 비교만 허용)
+            string normSel = NormalizeSpecialSpacesOnly(selectedText);
+            string normFind = NormalizeSpecialSpacesOnly(expectedFind);
+            string normRep = NormalizeSpecialSpacesOnly(expectedReplace ?? "");
+            if (normFind != normRep && selectedText.Length == expectedFind.Length && string.Equals(normSel, normFind, StringComparison.Ordinal))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        /// 원문 그대로, 그리고 한글이 특수 공백을 일반 공백으로 다루는 경우만 함께 시도한다
+        private static List<string> StrictCandidates(string text)
+        {
+            var list = new List<string> { text };
+            string norm = NormalizeSpecialSpacesOnly(text);
+            if (!string.Equals(norm, text, StringComparison.Ordinal)) list.Add(norm);
+            return list;
+        }
+
+        private static bool StrictFindFrom(dynamic hwp, int l, int p, int pos, string text, int occ, bool exactCell)
+        {
+            foreach (string cand in StrictCandidates(text))
+            {
+                try { hwp.Run("Cancel"); } catch { }
+                try { hwp.SetPos(l, p, pos); } catch { }
+                int steps;
+                if (FindNthForwardFrom(hwp, cand, occ, false, exactCell, out steps, true)) return true;
+            }
+            return false;
+        }
+
+        private static bool StrictFindInDoc(dynamic hwp, string text, int occ, bool exactCell)
+        {
+            foreach (string cand in StrictCandidates(text))
+            {
+                int steps;
+                if (FindNthForwardFrom(hwp, cand, occ, true, exactCell, out steps, true)) return true;
+            }
+            return false;
+        }
+
+        /// 한글의 TEXT 내보내기는 ANSI 에 없는 글자(원형 글머리표 등)를 &#9702; 꼴로 바꿔 주므로 원래 글자로 되돌린다
+        private static string DecodeEntities(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.IndexOf("&#", StringComparison.Ordinal) < 0) return s ?? "";
+            return System.Text.RegularExpressions.Regex.Replace(s, "&#(\\d{1,7});", m =>
+            {
+                int code = int.Parse(m.Groups[1].Value);
+                return code > 0 && code <= 0x10FFFF && (code < 0xD800 || code > 0xDFFF) ? char.ConvertFromUtf32(code) : m.Value;
+            });
+        }
+
+        /// 자동 번호가 앞에 붙는 것만 다르면 같은 문단으로 본다
+        private static bool SameParagraphText(string fromHwp, string expected)
+        {
+            string a = CompactForCompare(fromHwp), b = CompactForCompare(expected);
+            return a == b || (b.Length > 0 && a.EndsWith(b, StringComparison.Ordinal));
+        }
+
+        private static string CompactForCompare(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = DecodeEntities(s);
+            var sb = new StringBuilder(s.Length);
+            foreach (char ch in s)
+            {
+                if (char.IsWhiteSpace(ch) || char.IsControl(ch) || (ch >= '\u2000' && ch <= '\u200B') || ch == '\uFEFF') continue;
+                sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        /// 같은 칸의 앞 문단, 없으면 바로 왼쪽(앞) 칸의 마지막 문단
+        private static string GetPreviousParagraphText(dynamic hwp, int list, int para)
+        {
+            if (para > 0) return GetParagraphTextAt(hwp, list, para - 1);
+            object posSet = null;
+            try
+            {
+                hwp.Run("Cancel");
+                hwp.SetPos(list, para, 0);
+                hwp.Run("TableLeftCell");
+                hwp.Run("MoveListEnd");
+                posSet = hwp.GetPosBySet();
+                int prevList = Convert.ToInt32(((dynamic)posSet).Item("List"));
+                int prevPara = Convert.ToInt32(((dynamic)posSet).Item("Para"));
+                if (prevList == list) return "";
+                return GetParagraphTextAt(hwp, prevList, prevPara);
+            }
+            catch { return ""; }
+            finally { ReleaseCom(posSet); }
+        }
+
+        /// 지금 선택된 곳이 정말 고칠 문단인지 원문과 앞뒤 글자로 확인하고, 같은 범위를 다시 선택해 둔다
+        private static bool ConfirmPatchTarget(dynamic hwp, Dictionary<string, object> entry, string find, string replace, bool checkPrev = false)
+        {
+            int sL, sP, sPos, eL, eP, ePos, mode;
+            if (!TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out mode)) return false;
+            if (sL != eL || sP != eP) return false;
+            string selText = DecodeEntities(GetSelectedTextTrimmed(hwp));
+            // 자동 번호가 있는 문단(표·그림 제목)은 선택한 글자 앞에 번호가 덧붙어 나온다. 선택 길이가 찾을말과 같을 때만 번호를 뗀다
+            if (selText.Length > find.Length && ePos - sPos == find.Length) selText = selText.Substring(selText.Length - find.Length);
+            if (!MatchesExpectedPatchSelection(selText, find, replace)) return false;
+
+            string para = CompactForCompare(GetParagraphTextAt(hwp, sL, sP));
+            string expected = CompactForCompare(GetObjStr(entry, "before") + find + GetObjStr(entry, "after"));
+            bool matches = GetObjBool(entry, "atEnd")
+                ? para.EndsWith(expected, StringComparison.Ordinal)
+                : para.IndexOf(expected, StringComparison.Ordinal) >= 0;
+            if (!matches) return false;
+
+            // 이미 같은 수정이 들어가 있으면 다시 넣지 않는다
+            string inserted = CompactForCompare(replace);
+            if (inserted.IndexOf(CompactForCompare(find), StringComparison.Ordinal) >= 0
+                && inserted.Length > CompactForCompare(find).Length
+                && para.IndexOf(CompactForCompare(GetObjStr(entry, "before") + replace + GetObjStr(entry, "after")), StringComparison.Ordinal) >= 0) return false;
+
+            if ((checkPrev || (strictFindRetried && GetObjBool(entry, "exactCell"))) && GetObjBool(entry, "hasPrev")
+                && !SameParagraphText(GetPreviousParagraphText(hwp, sL, sP), GetObjStr(entry, "prev"))) return false;
+
+            try { hwp.Run("Cancel"); } catch { }
+            try { hwp.SetPos(sL, sP, sPos); } catch { }
+            if (!ExecRepeatFind(hwp, selText, 0, true)) return false;
+            if (!HasSelection(hwp))
+            {
+                try { hwp.SetPos(sL, sP, sPos); } catch { }
+                if (!ExecRepeatFind(hwp, selText, 0, true)) return false;
+            }
+            int cSL, cSP, cSPos, cEL, cEP, cEPos, cMode;
+            return TryGetSelectionRange(hwp, out cSL, out cSP, out cSPos, out cEL, out cEP, out cEPos, out cMode)
+                && cSL == sL && cSP == sP && cSPos == sPos && cEL == eL && cEP == eP && cEPos == ePos;
+        }
+
+        private static bool SelectPatchTarget(dynamic hwp, Dictionary<string, object> entry, string find, string replace)
+        {
+            string context = GetObjStr(entry, "context");
+            string hop1 = GetObjStr(entry, "hop1");
+            string hop2 = GetObjStr(entry, "hop2");
+            bool exactCell = GetObjBool(entry, "exactCell");
+            int afterHops = Math.Max(1, GetObjInt(entry, "afterHopsOccurrence", 1));
+
+            // 1) 같은 문단의 앞뒤 문맥
+            if (context.Length > find.Length)
+            {
+                if (StrictFindInDoc(hwp, context, Math.Max(1, GetObjInt(entry, "contextOccurrence", 1)), false))
+                {
+                    int cSL, cSP, cSPos, cEL, cEP, cEPos, cMode;
+                    if (TryGetSelectionRange(hwp, out cSL, out cSP, out cSPos, out cEL, out cEP, out cEPos, out cMode)
+                        && StrictFindFrom(hwp, cSL, cSP, cSPos, find, Math.Max(1, GetObjInt(entry, "inContextOccurrence", 1)), false)
+                        && ConfirmPatchTarget(hwp, entry, find, replace)) return true;
+                }
+            }
+
+            // 2) 표 제목/고유 문단(hop1) -> 행 제목(hop2) -> 대상 셀
+            int l = 0, p = 0, pos = 0;
+            if (hop1.Length > 0 && TryLocateHop(hwp, hop1, Math.Max(1, GetObjInt(entry, "hop1Occurrence", 1)), true, out l, out p, out pos, true))
+            {
+                if (hop2.Length > 0)
+                {
+                    int l2 = 0, p2 = 0, pos2 = 0;
+                    if (TryLocateHop(hwp, hop2, Math.Max(1, GetObjInt(entry, "hop2Occurrence", 1)), false, out l2, out p2, out pos2, true)
+                        && StrictFindFrom(hwp, l2, p2, pos2, find, afterHops, exactCell)
+                        && ConfirmPatchTarget(hwp, entry, find, replace)) return true;
+                }
+                if (StrictFindFrom(hwp, l, p, pos, find, Math.Max(1, GetObjInt(entry, "afterHop1Occurrence", 1)), exactCell)
+                    && ConfirmPatchTarget(hwp, entry, find, replace)) return true;
+            }
+            if (hop2.Length > 0
+                && TryLocateHop(hwp, hop2, Math.Max(1, GetObjInt(entry, "hop2DocOccurrence", 1)), true, out l, out p, out pos, true)
+                && StrictFindFrom(hwp, l, p, pos, find, afterHops, exactCell)
+                && ConfirmPatchTarget(hwp, entry, find, replace)) return true;
+
+            // 3) 문서 처음부터 정확히 N번째
+            return StrictFindInDoc(hwp, find, Math.Max(1, GetObjInt(entry, "occurrence", 1)), exactCell)
+                && ConfirmPatchTarget(hwp, entry, find, replace, exactCell);
+        }
+
+        private static string GetObjStr(Dictionary<string, object> d, string key)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return "";
+            return Convert.ToString(d[key]) ?? "";
+        }
+
+        private static int GetObjInt(Dictionary<string, object> d, string key, int defVal)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return defVal;
+            try { return Convert.ToInt32(d[key]); } catch { return defVal; }
+        }
+
+        private static bool GetObjBool(Dictionary<string, object> d, string key)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return false;
+            try { return Convert.ToBoolean(d[key]); } catch { return false; }
+        }
+
+        private static Dictionary<string, object> CmdPatchText(Dictionary<string, string> opts)
+        {
+            string patchesRaw = opts.ContainsKey("patches") ? (opts["patches"] ?? "") : "";
+            if (string.IsNullOrWhiteSpace(patchesRaw))
+                throw new ArgumentException("--patches <json> \uC635\uC158\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");
+
+            var serializer = NewJson();
+            var rawList = serializer.Deserialize<object[]>(patchesRaw);
+            if (rawList == null || rawList.Length == 0)
+                throw new ArgumentException("\uC801\uC6A9\uD560 \uD14D\uC2A4\uD2B8 \uBCC0\uACBD \uBAA9\uB85D\uC774 \uBE44\uC5B4 \uC788\uC2B5\uB2C8\uB2E4.");
+
+            string backupDir = opts.ContainsKey("backup-dir") && !string.IsNullOrWhiteSpace(opts["backup-dir"])
+                ? Path.GetFullPath(opts["backup-dir"])
+                : "";
+            if (!string.IsNullOrEmpty(backupDir)) Directory.CreateDirectory(backupDir);
+
+            List<RotHwp> allItems = null;
+            try
+            {
+                var item = SelectInstance(opts, out allItems);
+                dynamic hwp = item.Hwp;
+                TryRegisterSecurityModule(hwp);
+
+                var info = DescribeInstance(item);
+                string docPath = Convert.ToString(info["docPath"]);
+                VerifyDocumentIdentity(opts, info);
+                EnsureEditable(hwp);
+
+                bool skipBackup = string.Equals(Opt(opts, "skip-backup"), "true", StringComparison.OrdinalIgnoreCase);
+                string backupPath = string.IsNullOrEmpty(backupDir) ? "" : BackupDocument(hwp, info, backupDir, skipBackup, false);
+                string hashBefore = ComputeTextHash(hwp);
+                string expectedHwnd = Opt(opts, "hwnd");
+                string knownHash = Opt(opts, "expected-text-hash");
+                if (expectedHwnd.Length > 0 && knownHash.Length > 0 && hashBefore != knownHash && Convert.ToString(SafeHwnd(hwp)) != expectedHwnd)
+                {
+                    // 저장하지 않고 닫았다 다시 연 문서에는 앞서 반영한 내용이 없을 수 있다
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", false },
+                        { "code", "HWP_REOPENED" },
+                        { "error", "\uBB38\uC11C\uB97C \uB2EB\uC558\uB2E4 \uB2E4\uC2DC \uC5F0 \uB4A4 \uB0B4\uC6A9\uC774 \uB2EC\uB77C\uC838, \uC55E\uC11C \uBC18\uC601\uD55C \uC218\uC815\uC774 \uB0A8\uC544 \uC788\uB294\uC9C0 \uD655\uC778\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. [\uB2E4\uC2DC \uBD88\uB7EC\uC624\uAE30] \uD6C4 \uBC18\uC601\uD574 \uC8FC\uC138\uC694." }
+                    };
+                }
+                string formatBefore = ComputeFormatHash(hwp, docPath);
+
+                object origList = 0, origPara = 0, origPos = 0;
+                bool hasOrigPos = false;
+                try
+                {
+                    var p = hwp.GetPos();
+                    if (p != null) { origList = p[0]; origPara = p[1]; origPos = p[2]; hasOrigPos = true; }
+                }
+                catch { }
+
+                long topHwndVal = SafeHwnd(hwp);
+                IntPtr topPtr = topHwndVal != 0 ? new IntPtr(topHwndVal) : IntPtr.Zero;
+                List<IntPtr> frozenChildren = FreezeChildRedraw(topPtr);
+
+                var results = new List<Dictionary<string, object>>();
+                int appliedCount = 0;
+                int failedCount = 0;
+                bool hasLastApplied = false;
+                int lastL = 0, lastP = 0, lastPos = 0;
+                string lastReplaced = "";
+
+                try
+                {
+                    foreach (object rawObj in rawList)
+                    {
+                        var entry = rawObj as Dictionary<string, object>;
+                        string pFind = GetObjStr(entry, "find");
+                        string pReplace = GetObjStr(entry, "replace");
+                        string reason = "";
+                        if (pFind.Length == 0) reason = "invalid";
+                        else if (IsPastDeadline(opts)) reason = "deadline";
+                        else if (!SelectPatchTarget(hwp, entry, pFind, pReplace)) reason = "not-found";
+                        else
+                        {
+                            int sL, sP, sPos, eL, eP, ePos, selMode;
+                            TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode);
+
+                            // 기존 글자모양·문단모양·스타일·구역을 유지하면서 선택 텍스트만 직접 치환
+                            if (pReplace.Length == 0)
+                            {
+                                hwp.Run("Delete");
+                            }
+                            else
+                            {
+                                dynamic act = hwp.HAction;
+                                dynamic pset = hwp.HParameterSet.HInsertText;
+                                act.GetDefault("InsertText", pset.HSet);
+                                pset.Text = pReplace;
+                                act.Execute("InsertText", pset.HSet);
+                            }
+                            appliedCount++;
+                            hasLastApplied = true;
+                            lastL = sL; lastP = sP; lastPos = sPos;
+                            lastReplaced = pReplace;
+                        }
+                        if (reason.Length > 0) failedCount++;
+                        results.Add(new Dictionary<string, object> { { "ok", reason.Length == 0 }, { "reason", reason } });
+                    }
+
+                    if (appliedCount == 0 && hasOrigPos)
+                    {
+                        try { hwp.Run("Cancel"); } catch { }
+                        try { hwp.SetPos(origList, origPara, origPos); } catch { }
+                    }
+                }
+                finally
+                {
+                    if (frozenChildren != null)
+                    {
+                        foreach (IntPtr child in frozenChildren)
+                        {
+                            try { SendMessage(child, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero); } catch { }
+                        }
+                    }
+                    if (hasLastApplied)
+                    {
+                        try { hwp.Run("Cancel"); } catch { }
+                        try { hwp.SetPos(lastL, lastP, lastPos); } catch { }
+                        if (!string.IsNullOrEmpty(lastReplaced))
+                        {
+                            try { ExecRepeatFind(hwp, lastReplaced, 0); } catch { }
+                        }
+                    }
+                    if (topPtr != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            RedrawWindow(topPtr, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                        }
+                        catch { }
+                    }
+                }
+
+                if (appliedCount > 0 && topPtr != IntPtr.Zero)
+                {
+                    if (IsIconic(topPtr)) ShowWindow(topPtr, SW_RESTORE);
+                    SetForegroundWindow(topPtr);
+                }
+
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "mode", "patch-text" },
+                    { "backupPath", backupPath },
+                    { "appliedPath", docPath },
+                    { "appliedCount", appliedCount },
+                    { "results", results },
+                    { "hwnd", topHwndVal },
+                    { "hashBefore", hashBefore },
+                    { "formatBefore", formatBefore },
+                    { "formatHash", appliedCount == 0 ? formatBefore : ComputeFormatHash(hwp, docPath) },
+                    { "textHash", appliedCount == 0 ? hashBefore : ComputeTextHash(hwp) },
+                    { "failedCount", failedCount },
+                    { "located", hasLastApplied }
+                };
+            }
+            finally
+            {
+                ReleaseRotList(allItems);
+            }
         }
 
         private static Dictionary<string, object> CmdLocate(Dictionary<string, string> opts)

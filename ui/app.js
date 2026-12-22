@@ -197,7 +197,7 @@ const state = {
   locatedPid: null,
   pollFailCount: 0,
   lastAnnouncedReqKey: '',
-  hwpSyncNeeded: null, // { message }
+  hwpPendingDismissedAt: 0, // 사용자가 닫은 미반영 알림의 시각
   dismissedSummaryRid: null,
   composerExpandedOverride: null, // null (auto) | true | false
   activePresetId: '',
@@ -362,7 +362,9 @@ async function api(url, opts = {}) {
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok || (data && data.ok === false)) {
-    throw new Error((data && data.error) || `요청 실패 (${res.status})`);
+    const err = new Error((data && data.error) || `요청 실패 (${res.status})`);
+    err.code = data?.code || '';
+    throw err;
   }
   return data;
 }
@@ -870,8 +872,9 @@ function renderHeader() {
   // 한글 적용 실패 재시도 배너
   const retryBanner = $('hwpRetryBanner');
   if (retryBanner) {
-    if (state.hwpSyncNeeded) {
-      $('hwpRetryDesc').textContent = state.hwpSyncNeeded.message || '제안은 저장되었으나 한글 반영이 완료되지 않았습니다.';
+    const pending = state.session?.hwpPending;
+    if (pending && pending.at !== state.hwpPendingDismissedAt) {
+      $('hwpRetryDesc').textContent = pending.message;
       retryBanner.classList.remove('hidden');
     } else {
       retryBanner.classList.add('hidden');
@@ -2658,6 +2661,9 @@ async function pollState({ background = false } = {}) {
 }
 
 async function syncFromHangul({ newSession = false } = {}) {
+  if (!newSession && state.session?.hwpPending && !window.confirm(
+    '한글에 아직 적용되지 않은 수정이 있습니다.\n지금 다시 불러오면 한글의 현재 내용이 기준이 되어 그 수정은 사라집니다.\n\n계속할까요?'
+  )) return;
   state.busy = true;
   $('syncBtn').disabled = true;
   $('syncBtn').textContent = '불러오는 중...';
@@ -2668,13 +2674,13 @@ async function syncFromHangul({ newSession = false } = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         index: state.selectedInstanceIndex,
+        hwnd: getActiveHwpInstance()?.hwnd || 0,
         saveFirst,
         newSession,
       }),
     });
     const prevDocId = state.session?.docId || '';
     state.session = res.session;
-    state.hwpSyncNeeded = null;
     state.editingProposal = null;
     const switchedDoc = Boolean(res.sessionReset || newSession || (prevDocId && prevDocId !== res.session?.docId));
     if (switchedDoc) {
@@ -3018,12 +3024,11 @@ async function saveEditedProposal(pid, { applyAfter = false } = {}) {
       if (shouldSyncHwp) {
         try {
           const locate = buildPostApplyLocate(p, { action: 'apply', overrideText: nextVal });
-          await pushCurrentDocToHangul({ skipBackupIfExists: true, locate });
-          state.hwpSyncNeeded = null;
-          showAlert(`제안 #${pid}을 수정 후 한글 문서에 바로 반영했습니다.`, 'success', 3500);
+          const patches = [buildTextPatchFromProposal(p, { action: 'apply', overrideText: nextVal })].filter(Boolean);
+          await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
+          showAlert(`제안 #${pid}을 수정 후 한글 문서에 바로 반영했습니다.${hwpPendingNote()}`, hwpPendingNote() ? 'info' : 'success', hwpPendingNote() ? 8000 : 3500);
         } catch (hwpErr) {
-          state.hwpSyncNeeded = { message: `제안 #${pid} 수정·반영은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
-          showAlert(state.hwpSyncNeeded.message, 'error');
+          showAlert(`제안 #${pid} 수정·반영은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
         }
       } else {
         showAlert(`제안 #${pid}을 수정 후 반영했습니다. 하단 [.hwpx 저장]으로 내려받을 수 있습니다.`, 'success', 4000);
@@ -3115,20 +3120,54 @@ async function submitReview() {
   }
 }
 
-async function pushCurrentDocToHangul({ skipBackupIfExists = true, locate = null } = {}) {
+function buildTextPatchFromProposal(proposal, { action = 'apply', overrideText = null } = {}) {
+  if (!proposal) return null;
+  if (proposal.type !== 'replace') return { nonText: true, type: proposal.type };
+  const ref = String(proposal.ref || proposal.afterRef || '').trim();
+  const before = String(proposal.find ?? proposal.original ?? proposal.before ?? '');
+  const after = overrideText != null ? String(overrideText) : String(proposal.replace ?? '');
+  if (action === 'undo') {
+    return { type: 'replace', pid: Number(proposal.pid), ref, find: after, replace: before };
+  }
+  return { type: 'replace', pid: Number(proposal.pid), ref, find: before, replace: after };
+}
+
+async function pushCurrentDocToHangul({ skipBackupIfExists = true, locate = null, patches = null, allowOverwrite = false } = {}) {
   const mode = $('applyModeSelect').value;
   const kind = $('trackedCheck').checked ? 'tracked' : 'working';
-  return api(`/api/sidebar/docs/${state.session.docId}/push-to-hwp`, {
+  const cleanPatches = Array.isArray(patches) ? patches.filter(Boolean) : null;
+  const send = () => api(`/api/sidebar/docs/${state.session.docId}/push-to-hwp`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       mode,
       kind,
-      index: state.selectedInstanceIndex,
       skipBackupIfExists,
       ...(locate ? { locate } : {}),
+      ...(cleanPatches && cleanPatches.length ? { patches: cleanPatches } : {}),
+      ...(allowOverwrite ? { allowOverwrite: true } : {}),
     }),
   });
+  let res;
+  try {
+    res = await send();
+  } catch (e) {
+    if (e.code !== 'HWP_CONFIRM' || allowOverwrite || !window.confirm(
+      '이 수정은 한글 본문 전체를 바꿔서 적용합니다.\n불러온 뒤 한글에서 글자색·굵기 같은 서식만 직접 바꾼 곳이 있으면 원래대로 돌아갑니다.\n(현재 본문은 백업됩니다)\n\n계속할까요?'
+    )) throw e;
+    // 제안 목록은 서버가 이미 기억하고 있어 다시 보내지 않는다
+    return pushCurrentDocToHangul({ skipBackupIfExists, locate, allowOverwrite: true });
+  }
+  if (res.session) state.session = res.session;
+  return res;
+}
+
+/** 일부만 한글에 들어갔을 때 완료 알림에 덧붙일 문구 */
+function hwpPendingNote() {
+  const pending = state.session?.hwpPending;
+  if (!pending) return '';
+  const names = pending.pids.map((pid) => `#${pid}`).join(', ');
+  return ` 단, 일부는 한글에 적용되지 않았습니다${names ? ` (${names})` : ''}. 상단 알림에서 다시 적용할 수 있습니다.`;
 }
 
 async function retryPushToHangul() {
@@ -3144,12 +3183,12 @@ async function retryPushToHangul() {
   }
   try {
     await pushCurrentDocToHangul({ skipBackupIfExists: true });
-    state.hwpSyncNeeded = null;
-    showAlert('반영된 내용을 한글 문서에 성공적으로 적용했습니다.', 'success', 3500);
+    const note = hwpPendingNote();
+    showAlert(note ? `한글 문서에 다시 적용했습니다.${note}` : '남아 있던 수정을 한글 문서에 모두 적용했습니다.', note ? 'info' : 'success', note ? 8000 : 3500);
     await pollState();
   } catch (e) {
-    state.hwpSyncNeeded = { message: `한글 적용 재시도 실패: ${e.message}` };
     showAlert(e.message, 'error');
+    await pollState();
   } finally {
     state.busy = false;
     if (btn) {
@@ -3187,13 +3226,12 @@ async function handleProposalAction(pid, action) {
       try {
         const hadBackup = Boolean(state.session?.lastBackupPath);
         const locate = buildPostApplyLocate(targetProp, { action });
-        await pushCurrentDocToHangul({ skipBackupIfExists: true, locate });
-        state.hwpSyncNeeded = null;
+        const patches = [buildTextPatchFromProposal(targetProp, { action })].filter(Boolean);
+        await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
         const backupNote = !hadBackup && action === 'apply' ? ' (원본 자동 백업됨 · Ctrl+Z 취소 가능)' : '';
-        showAlert(`제안 #${pid} ${label} 후 한글 문서에 적용했습니다.${backupNote}`, 'success', 3800);
+        showAlert(`제안 #${pid} ${label} 후 한글 문서에 적용했습니다.${backupNote}${hwpPendingNote()}`, hwpPendingNote() ? 'info' : 'success', hwpPendingNote() ? 8000 : 3800);
       } catch (hwpErr) {
-        state.hwpSyncNeeded = { message: `제안 #${pid} ${label}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
-        showAlert(state.hwpSyncNeeded.message, 'error');
+        showAlert(`제안 #${pid} ${label}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
       }
     } else if (action === 'reject') {
       showAlert(`제안 #${pid}을 거절했습니다.`, 'info', 6000, {
@@ -3246,21 +3284,26 @@ async function handleBatchProposalAction(pids, action, label = '') {
     const prefix = label || `선택한 제안 ${doneCount}건`;
 
     if (shouldSyncHwp && doneCount > 0) {
+      const failedPidSet = new Set((Array.isArray(res.failed) ? res.failed : []).map((f) => Number(f?.pid)));
+      const appliedProps = cleanPids
+        .filter((pid) => !failedPidSet.has(pid))
+        .map((pid) => (state.proposals || []).find((x) => Number(x.pid) === pid))
+        .filter(Boolean);
+      const patches = appliedProps.map((p) => buildTextPatchFromProposal(p, { action })).filter(Boolean);
       try {
         const hadBackup = Boolean(state.session?.lastBackupPath);
         const locate = buildPostApplyLocate(firstProp, { action });
-        await pushCurrentDocToHangul({ skipBackupIfExists: true, locate });
-        state.hwpSyncNeeded = null;
+        await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
+        const patchFailNote = hwpPendingNote();
         if (action === 'undo') {
-          showAlert(`${prefix}을 되돌리고 한글 문서에 적용했습니다.${failNote}`, 'success', 4000);
+          showAlert(`${prefix}을 되돌리고 한글 문서에 적용했습니다.${failNote}${patchFailNote}`, patchFailNote ? 'info' : 'success', patchFailNote ? 8000 : 4000);
         } else {
           const backupNote = !hadBackup ? ' (원본 자동 백업됨 · Ctrl+Z 취소 가능)' : '';
-          showAlert(`${prefix}을 반영하고 한글 문서에 적용했습니다.${failNote}${backupNote}`, 'success', 4000);
+          showAlert(`${prefix}을 반영하고 한글 문서에 적용했습니다.${failNote}${backupNote}${patchFailNote}`, patchFailNote ? 'info' : 'success', patchFailNote ? 8000 : 4000);
         }
       } catch (hwpErr) {
         const verb = action === 'undo' ? '되돌리기' : '반영';
-        state.hwpSyncNeeded = { message: `${prefix} ${verb}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
-        showAlert(state.hwpSyncNeeded.message, 'error');
+        showAlert(`${prefix} ${verb}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
       }
     } else if (action === 'reject' && doneCount > 0) {
       showAlert(`${prefix}을 거절했습니다.${failNote}`, 'info', 6500, {
@@ -3463,58 +3506,9 @@ async function applyExceptionsToPending() {
 }
 
 async function resolveAll(action) {
-  if (!state.session?.docId || state.busy) return;
-  const pending = state.proposals.filter((p) => p.status === 'pending');
-  if (!pending.length) return;
-  const rids = [...new Set(pending.map((p) => p.rid).filter((x) => x != null))];
-  const shouldSyncHwp = action === 'apply'
-    && Boolean(getActiveHwpInstance() && state.session.syncMethod !== 'manual-upload');
-
-  if (shouldSyncHwp && isDocumentMismatched()) {
-    return showAlert('열린 한글 문서가 불러온 문서와 달라 반영할 수 없습니다.', 'error');
-  }
-
-  state.busy = true;
-  renderProposals();
-  try {
-    if (rids.length === 1) {
-      const body = action === 'apply' ? { apply: 'rest' } : { reject: 'rest' };
-      await api(`/api/sidebar/docs/${state.session.docId}/requests/${rids[0]}/resolve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-    } else {
-      for (const p of pending) {
-        await api(`/api/sidebar/docs/${state.session.docId}/proposals/${p.pid}/${action}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-      }
-    }
-
-    if (shouldSyncHwp) {
-      try {
-        const locate = buildPostApplyLocate(pending[0], { action: 'apply' });
-        await pushCurrentDocToHangul({ skipBackupIfExists: true, locate });
-        state.hwpSyncNeeded = null;
-        showAlert(`대기 제안 ${pending.length}건을 모두 반영하고 한글 문서에 적용했습니다.`, 'success', 3500);
-      } catch (hwpErr) {
-        state.hwpSyncNeeded = { message: `제안은 모두 반영되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
-        showAlert(state.hwpSyncNeeded.message, 'error');
-      }
-    } else {
-      showAlert(action === 'apply' ? `대기 제안 ${pending.length}건을 모두 반영했습니다.` : `대기 제안 ${pending.length}건을 모두 거절했습니다.`, 'success');
-    }
-    await pollState();
-  } catch (e) {
-    showAlert(e.message, 'error');
-  } finally {
-    state.busy = false;
-    renderHeader();
-    renderProposals();
-  }
+  const pids = (state.proposals || []).filter((p) => p.status === 'pending').map((p) => Number(p.pid));
+  if (!pids.length) return;
+  await handleBatchProposalAction(pids, action, `대기 제안 ${pids.length}건`);
 }
 
 async function deleteMemo(memoId) {
@@ -3533,11 +3527,9 @@ async function deleteMemo(memoId) {
     if (shouldSyncHwp) {
       try {
         await pushCurrentDocToHangul({ skipBackupIfExists: true });
-        state.hwpSyncNeeded = null;
         showAlert('메모를 삭제하고 한글 문서에 바로 반영했습니다.', 'success', 3000);
       } catch (hwpErr) {
-        state.hwpSyncNeeded = { message: `메모는 삭제되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
-        showAlert(state.hwpSyncNeeded.message, 'error');
+        showAlert(`메모는 삭제되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
       }
     } else {
       showAlert('메모를 삭제했습니다.', 'success', 2500);
@@ -3572,11 +3564,9 @@ async function deleteAllMemos() {
     if (shouldSyncHwp) {
       try {
         await pushCurrentDocToHangul({ skipBackupIfExists: true });
-        state.hwpSyncNeeded = null;
         showAlert(`메모 ${list.length}건을 모두 삭제하고 한글 문서에 반영했습니다.`, 'success', 3500);
       } catch (hwpErr) {
-        state.hwpSyncNeeded = { message: `메모는 삭제되었으나 한글 적용에 실패했습니다: ${hwpErr.message}` };
-        showAlert(state.hwpSyncNeeded.message, 'error');
+        showAlert(`메모는 삭제되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
       }
     } else {
       showAlert(`메모 ${list.length}건을 모두 삭제했습니다.`, 'success', 2500);
@@ -3664,7 +3654,7 @@ $('syncBtn').addEventListener('click', () => syncFromHangul({ newSession: false 
 $('resyncMismatchBtn').addEventListener('click', () => syncFromHangul({ newSession: true }));
 $('retryPushBtn').addEventListener('click', retryPushToHangul);
 $('dismissRetryBtn').addEventListener('click', () => {
-  state.hwpSyncNeeded = null;
+  state.hwpPendingDismissedAt = state.session?.hwpPending?.at || 0;
   renderHeader();
 });
 $('refreshHwpBtn').addEventListener('click', async () => {
@@ -3954,7 +3944,6 @@ $('manualFileInput').addEventListener('change', async (e) => {
       body: buf,
     });
     state.session = res.session;
-    state.hwpSyncNeeded = null;
     state.editingProposal = null;
     showAlert(`"${file.name}" 파일을 열었습니다.`, 'success');
     await pollState();

@@ -65,6 +65,17 @@ jobs:
           node --check src/launcher.mjs
           node --check src/codex-manager.mjs
           node --check src/hwp-bridge.mjs
+          node --check src/hwp-patch-plan.mjs
+          node --check src/hwp-sync.mjs
+          node --check ui/app.js
+
+      - name: Run unit tests
+        shell: pwsh
+        run: npm test
+
+      - name: Compile Hangul bridge worker
+        shell: pwsh
+        run: npm run test:bridge
 
       - name: Build Setup.exe and Portable ZIP
         shell: pwsh

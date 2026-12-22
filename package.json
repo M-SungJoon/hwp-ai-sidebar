@@ -17,6 +17,7 @@
     "build:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1",
     "start": "node src/launcher.mjs",
     "server": "node src/gateway.mjs",
+    "test": "node --test test/*.test.mjs",
     "test:bridge": "powershell -NoProfile -STA -ExecutionPolicy Bypass -File scripts/hwp-bridge-worker.ps1 status"
   },
   "dependencies": {

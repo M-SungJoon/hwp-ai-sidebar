@@ -17,6 +17,7 @@ function failAllPending(err) {
   for (const [, entry] of pending) {
     clearTimeout(entry.timer);
     entry.reject(err);
+    entry.lateReject?.(err);
   }
   pending.clear();
 }
@@ -74,9 +75,13 @@ function startWorker() {
         clearTimeout(entry.timer);
         const res = msg.result;
         if (!res || res.ok === false) {
-          entry.reject(new Error(res?.error || '한글 브리지 호출 실패'));
+          const err = new Error(res?.error || '한글 브리지 호출 실패');
+          err.code = res?.code || 'HWP_REJECTED';
+          entry.reject(err);
+          entry.lateReject?.(err);
         } else {
           entry.resolve(res);
+          entry.lateResolve?.(res);
         }
       }
     });
@@ -105,6 +110,7 @@ function startWorker() {
       }
       const detail = stderrTail.trim();
       const err = new Error(`한글 브리지 워커가 종료되었습니다 (code=${code ?? 'null'})${detail ? `: ${detail}` : ''}`);
+      err.code = 'HWP_WORKER_EXIT';
       if (!isReady) reject(err);
       failAllPending(err);
     });
@@ -113,26 +119,50 @@ function startWorker() {
   return readyPromise;
 }
 
+/**
+ * 워커에 명령을 보낸다. 시간 안에 시작하지 못한 명령은 워커가 실행하지 않고 버린다(deadline-ms).
+ * 시간 초과 오류(HWP_TIMEOUT)의 late 는 이미 시작된 명령이 끝났을 때의 실제 결과를 알려 준다.
+ */
 async function runBridge(cmd, opts = {}, timeoutMs = 45_000) {
   const child = await startWorker();
   const id = nextId++;
+  const sentOpts = { ...opts, 'deadline-ms': String(Date.now() + timeoutMs - Math.min(3000, timeoutMs / 5)) };
 
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`한글 브리지 요청 시간 초과 (${cmd})`));
+    const entry = { resolve, reject, timer: null };
+    entry.timer = setTimeout(() => {
+      const err = new Error('한글이 응답하지 않습니다. 한글에 승인창이나 대화상자가 열려 있는지 확인해 주세요.');
+      err.code = 'HWP_TIMEOUT';
+      err.late = new Promise((lateResolve, lateReject) => {
+        entry.lateResolve = lateResolve;
+        entry.lateReject = lateReject;
+      });
+      err.late.catch(() => {});
+      reject(err);
     }, timeoutMs);
 
-    pending.set(id, { resolve, reject, timer });
+    pending.set(id, entry);
 
     try {
-      child.stdin.write(`${JSON.stringify({ id, cmd, opts })}\n`, 'utf8');
+      child.stdin.write(`${JSON.stringify({ id, cmd, opts: sentOpts })}\n`, 'utf8');
     } catch (err) {
       pending.delete(id);
-      clearTimeout(timer);
+      clearTimeout(entry.timer);
       reject(new Error(`한글 브리지 전송 오류: ${err.message}`));
     }
   });
+}
+
+/** 불러온 문서의 한글 창을 가리키는 옵션 */
+function targetOpts({ index = 0, hwnd = 0, expectedPath = '', expectedName = '', expectedDocId = '', force = false } = {}) {
+  return {
+    index: String(index),
+    ...(hwnd ? { hwnd: String(hwnd) } : {}),
+    ...(expectedPath ? { 'expected-path': expectedPath } : {}),
+    ...(expectedName ? { 'expected-name': expectedName } : {}),
+    ...(expectedDocId ? { 'expected-doc-id': expectedDocId } : {}),
+    ...(force ? { force: 'true' } : {}),
+  };
 }
 
 export async function stopHwpBridge() {
@@ -160,29 +190,33 @@ export async function getHwpStatus() {
   return runBridge('status', {}, 15_000);
 }
 
-export async function snapshotHwpDocument({ outPath, index = 0, saveFirst = false }) {
-  const opts = { out: outPath, index: String(index) };
+export async function getHwpDocState(target) {
+  return runBridge('doc-state', targetOpts(target), 30_000);
+}
+
+export async function snapshotHwpDocument({ outPath, index = 0, hwnd = 0, saveFirst = false }) {
+  const opts = { out: outPath, ...targetOpts({ index, hwnd }) };
   if (saveFirst) opts['save-first'] = 'true';
   return runBridge('snapshot', opts, 60_000);
 }
 
 export async function applyHwpxToHwp({
   inPath,
-  index = 0,
+  target,
   mode = 'replace',
   backupDir,
   skipBackup = false,
-  expectedPath = '',
-  expectedName = '',
-  force = false,
+  expectedTextHash = '',
+  expectedFormatHash = '',
+  expectedClean = false,
   locate = null,
 }) {
-  const opts = { in: inPath, index: String(index), mode };
+  const opts = { in: inPath, mode, ...targetOpts(target) };
+  if (expectedTextHash) opts['expected-text-hash'] = expectedTextHash;
+  if (expectedFormatHash) opts['expected-format-hash'] = expectedFormatHash;
+  if (expectedClean) opts['expected-clean'] = 'true';
   if (backupDir) opts['backup-dir'] = backupDir;
   if (skipBackup) opts['skip-backup'] = 'true';
-  if (expectedPath) opts['expected-path'] = expectedPath;
-  if (expectedName) opts['expected-name'] = expectedName;
-  if (force) opts['force'] = 'true';
   if (locate && (locate.text || locate.context || locate.anchor || locate.hop1 || locate.hop2)) {
     if (locate.text) opts['locate-text'] = String(locate.text);
     if (locate.context) opts['locate-context'] = String(locate.context);
@@ -203,6 +237,23 @@ export async function applyHwpxToHwp({
   return runBridge('apply', opts, 60_000);
 }
 
+export async function patchTextInHwp({
+  patches = [],
+  target,
+  backupDir,
+  skipBackup = false,
+  expectedTextHash = '',
+}) {
+  const opts = {
+    ...targetOpts(target),
+    ...(expectedTextHash ? { 'expected-text-hash': expectedTextHash } : {}),
+    patches: JSON.stringify(Array.isArray(patches) ? patches : []),
+  };
+  if (backupDir) opts['backup-dir'] = backupDir;
+  if (skipBackup) opts['skip-backup'] = 'true';
+  return runBridge('patch-text', opts, Math.min(240_000, 60_000 + patches.length * 500));
+}
+
 export async function locateTextInHwp({
   text = '',
   context = '',
@@ -219,9 +270,9 @@ export async function locateTextInHwp({
   afterHopsOccurrence = 1,
   afterHop1Occurrence = 1,
   exactCell = false,
-  index = 0,
+  target,
 }) {
-  const opts = { index: String(index) };
+  const opts = targetOpts(target);
   if (text) opts.text = String(text);
   if (context) opts.context = String(context);
   if (anchor) opts.anchor = String(anchor);
@@ -240,8 +291,8 @@ export async function locateTextInHwp({
   return runBridge('locate', opts, 15_000);
 }
 
-export async function getHwpSelection({ index = 0 } = {}) {
-  return runBridge('selection', { index: String(index) }, 15_000);
+export async function getHwpSelection(target) {
+  return runBridge('selection', targetOpts(target), 15_000);
 }
 
 export async function registerSecurityModule({ dllPath, name = 'HwpAiSidebarFilePathCheck' }) {

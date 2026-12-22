@@ -9,11 +9,14 @@ import {
   getHwpStatus,
   snapshotHwpDocument,
   applyHwpxToHwp,
+  patchTextInHwp,
   locateTextInHwp,
   getHwpSelection,
+  getHwpDocState,
   registerSecurityModule,
   stopHwpBridge,
 } from './hwp-bridge.mjs';
+import { createHwpSync } from './hwp-sync.mjs';
 import {
   CodexWorkerManager,
   AI_PROVIDERS,
@@ -36,6 +39,7 @@ import {
   BACKUP_DIR,
   CONFIG_PATH,
   DOCK_STATE_PATH,
+  HWP_PENDING_PATH,
   EXCEPTIONS_PATH,
   AI_SETTINGS_PATH,
   ensureDataDirs,
@@ -585,9 +589,13 @@ function countSnippetOccurrencesUpTo(paragraphs, idx, snippet) {
   return count + 1;
 }
 
-export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' } = {}) {
-  const rawNeedle = String(text || '').split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0) || '';
-  const needle = rawNeedle.slice(0, 80);
+export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '', matchIndex = null, limitEnd = null } = {}) {
+  // matchIndex 가 있으면(본문 치환) 문단 안의 정확한 위치가 정해져 있으므로 문구를 다듬지 않고 그대로 쓴다
+  const isExact = matchIndex != null;
+  const rawNeedle = isExact
+    ? String(text)
+    : (String(text || '').split(/\r?\n/).map((s) => s.trim()).find((s) => s.length > 0) || '');
+  const needle = isExact ? rawNeedle : rawNeedle.slice(0, 80);
   const cleanRef = String(ref || '').trim();
   const basePlan = {
     text: needle,
@@ -616,7 +624,7 @@ export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' 
 
   // 문단 안에서 대상 문구(needle) 위치 파악
   const effectiveNeedle = needle;
-  const matchIdx = effectiveNeedle ? paraText.indexOf(effectiveNeedle) : -1;
+  const matchIdx = isExact ? matchIndex : (effectiveNeedle ? paraText.indexOf(effectiveNeedle) : -1);
 
   // needle이 없으면 문단 첫 줄을 문맥으로 사용
   if (!effectiveNeedle || matchIdx === -1) {
@@ -638,7 +646,8 @@ export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' 
   // 같은 줄 안에서 앞뒤 문맥(최대 ~48자) 추출 (줄바꿈을 넘지 않아 한글 RepeatFind와 100% 일치)
   const lineStart = paraText.lastIndexOf('\n', matchIdx - 1) + 1;
   const nextNl = paraText.indexOf('\n', matchIdx + effectiveNeedle.length);
-  const lineEnd = nextNl === -1 ? paraText.length : nextNl;
+  // limitEnd 뒤쪽은 같은 문단의 다른 치환으로 이미 바뀌었을 수 있어 문맥에 넣지 않는다
+  const lineEnd = Math.min(nextNl === -1 ? paraText.length : nextNl, limitEnd ?? paraText.length);
   const line = paraText.slice(lineStart, lineEnd);
   const relIdx = matchIdx - lineStart;
 
@@ -661,6 +670,7 @@ export function buildLocatePlanFromParagraphs(paragraphs, { text = '', ref = '' 
   if (!context.includes(effectiveNeedle)) {
     context = effectiveNeedle;
   }
+  if (isExact && line.indexOf(context, Math.max(0, cStart - 2)) > relIdx) context = effectiveNeedle;
 
   // 수식 등 인라인 개체가 대상 문구 안에 끼어 있을 때를 대비한 문단 선두/직전 앵커 계산
   const lineTrim = line.trim();
@@ -1166,6 +1176,51 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     lastAppliedAt: null,
   };
 
+  const hwpSync = createHwpSync({
+    persist: (sync) => {
+      try {
+        if (!sync) return fs.rmSync(HWP_PENDING_PATH, { force: true });
+        const tmp = `${HWP_PENDING_PATH}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify({ session, sync }), 'utf-8');
+        fs.renameSync(tmp, HWP_PENDING_PATH);
+      } catch (err) {
+        console.error('[hwp-sync] 미반영 상태 저장 실패:', err.message);
+      }
+    },
+    buildPlan: (paragraphs, { find, ...rest }) => buildLocatePlanFromParagraphs(paragraphs, { text: find, ...rest }),
+    bridge: { patch: patchTextInHwp, apply: applyHwpxToHwp, docState: getHwpDocState },
+    loadCore: async (docId) => {
+      const [paras, proposals, memos] = await Promise.all([
+        coreFetch(`/api/docs/${docId}/paragraphs`),
+        coreFetch(`/api/docs/${docId}/proposals`),
+        coreFetch(`/api/docs/${docId}/memos`),
+      ]);
+      const list = (x, key) => (Array.isArray(x) ? x : (x?.[key] || []));
+      return {
+        paragraphs: list(paras, 'paragraphs'),
+        nonText: list(proposals, 'proposals').filter((p) => p.status === 'applied' && p.type !== 'replace').map((p) => p.pid),
+        memoIds: list(memos, 'memos').map((m) => m.id).filter((x) => x != null),
+      };
+    },
+  });
+  // 지난 실행에서 한글에 다 적용하지 못한 수정이 있으면 그 문서를 다시 연결한다
+  async function restorePendingSync() {
+    if (!fs.existsSync(HWP_PENDING_PATH)) return;
+    try {
+      const saved = JSON.parse(fs.readFileSync(HWP_PENDING_PATH, 'utf-8'));
+      await coreFetch(`/api/docs/${saved.sync.docId}`);
+      Object.assign(session, saved.session);
+      hwpSync.restore(saved.sync);
+      writeDockState({ targetHwnd: session.hwnd, targetDocName: session.sourceName });
+    } catch (err) {
+      console.error('[hwp-sync] 미반영 상태를 복원하지 못했습니다:', err.message);
+    }
+  }
+
+  const sessionView = () => ({ ...session, hwpPending: hwpSync.pending });
+  // 불러온 문서가 있으면 그 한글 창(hwnd)만, 없으면 사용자가 고른 순번의 창을 사용
+  const hwpTarget = (index) => ({ index: Number(index) || 0, hwnd: session.hwnd, expectedPath: session.sourcePath });
+
   async function coreFetch(apiPath, opts = {}) {
     const { rawResponse = false, _retried = false, ...fetchOpts } = opts;
     await ensureCoreReady();
@@ -1247,9 +1302,11 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   app.use(express.json({ limit: '16mb' }));
   app.use(express.static(path.join(ROOT, 'ui')));
 
+  await restorePendingSync();
+
   const wrap = (fn) => (req, res) =>
     Promise.resolve(fn(req, res)).catch((err) => {
-      res.status(err.status || 500).json({ ok: false, error: err.message || String(err) });
+      res.status(err.status || 500).json({ ok: false, error: err.message || String(err), ...(err.code ? { code: err.code } : {}) });
     });
 
   app.get('/api/sidebar/health', (req, res) => {
@@ -1305,7 +1362,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       ok: true,
       hwp,
       hwpError,
-      session,
+      session: sessionView(),
       codex: codex.info(),
       aiProviders,
       aiSettings,
@@ -1335,11 +1392,11 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   }));
 
   // 한글에서 현재 문서 스냅샷 추출 → hwpxcowork 문서 생성 또는 갱신
-  app.post('/api/sidebar/sync', wrap(async (req, res) => {
-    const { index = 0, saveFirst = false, newSession = false } = req.body || {};
+  app.post('/api/sidebar/sync', wrap((req, res) => hwpSync.exclusive(async () => {
+    const { index = 0, hwnd = 0, saveFirst = false, newSession = false } = req.body || {};
     const stamp = Date.now();
     const snapPath = path.join(SNAPSHOT_DIR, `snap_${stamp}.hwpx`);
-    const snap = await snapshotHwpDocument({ outPath: snapPath, index: Number(index) || 0, saveFirst: Boolean(saveFirst) });
+    const snap = await snapshotHwpDocument({ outPath: snapPath, index: Number(index) || 0, hwnd: Number(hwnd) || 0, saveFirst: Boolean(saveFirst) });
     const bytes = fs.readFileSync(snap.outPath);
 
     const fileName = (snap.sourceName || 'document').replace(/\.hwp$/i, '.hwpx');
@@ -1391,11 +1448,25 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     session.lastBackupDocId = '';
     session.lastBackupSourcePath = '';
 
+    await hwpSync.begin({
+      docId: session.docId,
+      target: {
+        index: session.instanceIndex,
+        hwnd: session.hwnd,
+        expectedPath: session.sourcePath,
+        expectedName: snap.sourceName || '',
+        expectedDocId: String(snap.instance?.docId || ''),
+      },
+      textHash: snap.textHash || '',
+      formatHash: snap.formatHash || '',
+      clean: snap.wasModified === false,
+    });
+
     // 연결된 한글 문서 창(hwnd)에만 도킹되도록 고정
     writeDockState({ targetHwnd: session.hwnd, targetDocName: session.sourceName });
 
-    res.json({ ok: true, session, snapshot: snap, doc, sessionReset, resetReason });
-  }));
+    res.json({ ok: true, session: sessionView(), snapshot: snap, doc, sessionReset, resetReason });
+  })));
 
   // 테스트/수동 사용을 위해 로컬 .hwpx 파일 직접 업로드도 지원
   app.post('/api/sidebar/upload-local', express.raw({ type: '*/*', limit: '200mb' }), wrap(async (req, res) => {
@@ -1413,8 +1484,9 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     session.syncMethod = 'manual-upload';
     session.syncedAt = new Date().toISOString();
     session.hwnd = 0;
+    hwpSync.clear();
     writeDockState({ targetHwnd: 0, targetDocName: '' });
-    res.json({ ok: true, session, doc });
+    res.json({ ok: true, session: sessionView(), doc });
   }));
 
   // AI 검토 요청 생성 (문서 전체 또는 한글 드래그 선택 영역 + 참고 자료 첨부 + 문장 구성 유지 옵션 지원)
@@ -1523,7 +1595,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   // 한글에서 현재 드래그한 선택 영역 가져오기 + 동기화된 문서 문단(ref) 자동 매칭
   app.post('/api/sidebar/hwp/selection', wrap(async (req, res) => {
     const { index = session.instanceIndex, docId = session.docId } = req.body || {};
-    const sel = await getHwpSelection({ index: Number(index) || 0 });
+    const sel = await getHwpSelection(hwpTarget(index));
     if (!sel.hasSelection || !sel.text) {
       return res.json({ ok: true, hasSelection: false, text: '', matched: false, target: null });
     }
@@ -2108,65 +2180,67 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     res.json({ ok: true, result: out });
   }));
 
-  // 승인 반영된 HWPX를 한글 문서에 적용 (자동 백업 + 문서 동일성 검증 + 반영 위치 자동 이동 포함)
+  // 승인 반영된 내용을 한글 문서에 적용. 한글에 아직 없는 변경만 골라 텍스트 치환하고(서식·스타일 보존),
+  // 텍스트 치환으로 맞출 수 없으면 본문 전체를 교체한다. patches 없이 호출하면 남은 변경을 다시 시도한다.
   app.post('/api/sidebar/docs/:id/push-to-hwp', wrap(async (req, res) => {
-    const {
-      mode = 'replace',
-      kind = 'working',
-      index = session.instanceIndex,
-      skipBackupIfExists = false,
-      force = false,
-      locate = null,
-    } = req.body || {};
-    const safeKind = kind === 'tracked' ? 'tracked' : 'working';
-    const resp = await coreFetch(`/api/docs/${req.params.id}/file?kind=${safeKind}`, { rawResponse: true });
-    const buf = Buffer.from(await resp.arrayBuffer());
-
-    const outPath = path.join(OUT_DIR, `applied_${req.params.id}_${Date.now()}.hwpx`);
-    fs.writeFileSync(outPath, buf);
-
-    let locatePlan = null;
-    if (locate && (locate.text || locate.ref)) {
-      try {
-        const parasPayload = await coreFetch(`/api/docs/${req.params.id}/paragraphs`);
-        const paragraphs = Array.isArray(parasPayload) ? parasPayload : (parasPayload?.paragraphs || []);
-        locatePlan = buildLocatePlanFromParagraphs(paragraphs, { text: locate.text || '', ref: locate.ref || '' });
-        if (!locatePlan.text && !locatePlan.context && locate.altText) {
-          locatePlan = buildLocatePlanFromParagraphs(paragraphs, { text: locate.altText, ref: locate.ref || '' });
-        }
-      } catch {
-        const fallbackText = String(locate.text || locate.altText || '').trim().slice(0, 80);
-        if (fallbackText) locatePlan = { text: fallbackText, context: '', occurrence: 1, contextOccurrence: 1, inContextOccurrence: 1 };
-      }
-    }
+    const { skipBackupIfExists = false, locate = null, patches = null } = req.body || {};
+    const docId = req.params.id;
+    const mode = req.body?.mode === 'reload' ? 'reload' : 'replace';
+    const kind = req.body?.kind === 'tracked' ? 'tracked' : 'working';
 
     const hasExistingBackup = Boolean(
       skipBackupIfExists
-      && session.lastBackupDocId === req.params.id
+      && session.lastBackupDocId === docId
       && session.lastBackupSourcePath === session.sourcePath
       && session.lastBackupPath
       && fs.existsSync(session.lastBackupPath)
     );
-    const applied = await applyHwpxToHwp({
-      inPath: outPath,
-      index: Number(index) || 0,
-      mode: mode === 'reload' ? 'reload' : 'replace',
-      backupDir: BACKUP_DIR,
-      skipBackup: hasExistingBackup,
-      expectedPath: session.sourcePath || '',
-      expectedName: session.sourceName || '',
-      force: Boolean(force),
-      locate: locatePlan,
+
+    const prepareFull = async () => {
+      const resp = await coreFetch(`/api/docs/${docId}/file?kind=${kind}`, { rawResponse: true });
+      const inPath = path.join(OUT_DIR, `applied_${docId}_${Date.now()}.hwpx`);
+      fs.writeFileSync(inPath, Buffer.from(await resp.arrayBuffer()));
+
+      let locatePlan = null;
+      if (locate && (locate.text || locate.ref)) {
+        try {
+          const parasPayload = await coreFetch(`/api/docs/${docId}/paragraphs`);
+          const paragraphs = Array.isArray(parasPayload) ? parasPayload : (parasPayload?.paragraphs || []);
+          locatePlan = buildLocatePlanFromParagraphs(paragraphs, { text: locate.text || '', ref: locate.ref || '' });
+          if (!locatePlan.text && !locatePlan.context && locate.altText) {
+            locatePlan = buildLocatePlanFromParagraphs(paragraphs, { text: locate.altText, ref: locate.ref || '' });
+          }
+        } catch {
+          const fallbackText = String(locate.text || locate.altText || '').trim().slice(0, 80);
+          if (fallbackText) locatePlan = { text: fallbackText, context: '', occurrence: 1, contextOccurrence: 1, inContextOccurrence: 1 };
+        }
+      }
+      return { inPath, locate: locatePlan };
+    };
+
+    const applied = await hwpSync.push({
+      docId,
+      patches: Array.isArray(patches) ? patches : [],
+      mode,
+      kind,
+      allowOverwrite: req.body?.allowOverwrite === true,
+      backup: { backupDir: BACKUP_DIR, skipBackup: hasExistingBackup },
+      prepareFull,
     });
 
     if (applied.backupPath) {
       session.lastBackupPath = applied.backupPath;
-      session.lastBackupDocId = req.params.id;
+      session.lastBackupDocId = docId;
       session.lastBackupSourcePath = session.sourcePath || '';
     }
+    // 같은 문서를 새 창에서 다시 연 경우 이후 작업도 그 창을 따라간다
+    if (applied.hwnd && Number(applied.hwnd) !== session.hwnd) {
+      session.hwnd = Number(applied.hwnd);
+      hwpSync.setHwnd(session.hwnd);
+      writeDockState({ targetHwnd: session.hwnd, targetDocName: session.sourceName });
+    }
     session.lastAppliedAt = new Date().toISOString();
-
-    res.json({ ok: true, applied, outPath, session });
+    res.json({ ok: true, applied, session: sessionView() });
   }));
 
   // 반영된 HWPX 파일 직접 다운로드 (한글 미연결 시 백업 수단)
@@ -2207,10 +2281,10 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     }
 
     const plan = buildLocatePlanFromParagraphs(paragraphs, { text: primary || fallback, ref: cleanRef });
-    let result = await locateTextInHwp({ ...plan, index: Number(index) || 0 });
+    let result = await locateTextInHwp({ ...plan, target: hwpTarget(index) });
     if (result?.found === false && fallback && fallback !== primary) {
       const altPlan = buildLocatePlanFromParagraphs(paragraphs, { text: fallback, ref: cleanRef });
-      result = await locateTextInHwp({ ...altPlan, index: Number(index) || 0 });
+      result = await locateTextInHwp({ ...altPlan, target: hwpTarget(index) });
     }
     res.json({ ...result, plan });
   }));
