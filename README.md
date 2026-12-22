@@ -93,6 +93,8 @@ Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이�
 - **`scripts/hwp-bridge-worker.ps1`** (`src/hwp-bridge.mjs`): Windows ROT(`!HwpObject.*`)로 실행 중인 모든 버전의 한글 창에 연결해 문서 스냅샷 추출(`.hwpx` 직접 복사 / `.hwp` 백그라운드 변환 / 미저장 문서 블록 내보내기), 텍스트 위치 점프(`RepeatFind`), 자동 백업 후 선택 반영본 적용을 수행합니다.
 - **`scripts/hwp-dock.ps1`** (`src/launcher.mjs`): Microsoft Edge(또는 Chrome) 앱 창으로 사이드바를 띄우고 활성 한글 창 옆에 자동 도킹합니다.
 - **`src/gateway.mjs`**: `hwpx-cowork` 코어 서버 + AI 실행기 워커 + 한글 COM 브리지 + 업데이트 관리자를 묶는 로컬 게이트웨이(`127.0.0.1:18787`).
+  - `src/core-server.mjs`(코어 실행·설정), `src/settings.mjs`(설정 파일), `src/locate-plan.mjs`(한글 위치 계산), `src/review-prompt.mjs`(검토 지시문), `src/attachments.mjs`(참고 자료 폴더), `src/hwp-sync.mjs`(한글 반영 순서), `src/storage.mjs`(저장 공간)로 나뉩니다.
+- **`src/launcher.mjs`**: 시작·종료와 오류 안내. 기록은 `data/logs/sidebar.log`에 남고(`src/logger.mjs`), 설정의 **로그 폴더 열기**로 볼 수 있습니다.
 - **`src/updater.mjs` / `src/app-paths.mjs`**: 앱·데이터 경로 분리 및 GitHub Releases 자동 업데이트 확인·무결성 검증·설치 트리거.
 - **`ui/`**: 한글 사이드바 폭(440px)에 맞춘 AI 요청·질문 답변·제안 Diff 검토·선택 반영 UI.
 

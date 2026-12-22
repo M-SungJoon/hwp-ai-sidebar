@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planHwpPatches, resolvePositions } from '../src/hwp-patch-plan.mjs';
 import { createHwpSync } from '../src/hwp-sync.mjs';
-import { buildLocatePlanFromParagraphs } from '../src/gateway.mjs';
+import { buildLocatePlanFromParagraphs } from '../src/locate-plan.mjs';
 
 const buildPlan = (paragraphs, { find, ...rest }) => buildLocatePlanFromParagraphs(paragraphs, { text: find, ...rest });
 const paras = (...texts) => texts.map((text, i) => ({ ref: `s0/p${i}`, text }));

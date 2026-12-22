@@ -22,11 +22,11 @@ try {
   assert.ok(html.includes('한글 AI 검토'), 'UI index.html served');
   console.log('[PASS] Sidebar UI served');
 
-  // 2) State (including native hwp-bridge.exe status)
+  // 2) State (including Hangul bridge status)
   const state = await (await fetch(`${base}/api/sidebar/state`)).json();
   assert.equal(state.ok, true);
   assert.equal(state.hwp?.ok, true, `hwp-bridge failed: ${state.hwpError}`);
-  console.log('[PASS] Native hwp-bridge.exe status:', {
+  console.log('[PASS] Hangul bridge status:', {
     hangulInstalled: state.hwp.hangulInstalled,
     instances: state.hwp.instances.length,
     securityModule: state.hwp.securityModule || '(미등록)',

@@ -61,6 +61,8 @@ export const OUT_DIR = path.join(DATA_DIR, 'out');
 export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 export const UPDATES_DIR = path.join(DATA_DIR, 'updates');
 export const PROFILE_DIR = path.join(DATA_DIR, 'edge-profile');
+export const LOG_DIR = path.join(DATA_DIR, 'logs');
+export const LOG_PATH = path.join(LOG_DIR, 'sidebar.log');
 
 export const CONFIG_PATH = path.join(DATA_DIR, 'cowork-config.json');
 export const DOCK_STATE_PATH = path.join(DATA_DIR, 'dock-state.json');
@@ -69,7 +71,7 @@ export const EXCEPTIONS_PATH = path.join(DATA_DIR, 'review-exceptions.json');
 export const AI_SETTINGS_PATH = path.join(DATA_DIR, 'ai-worker-settings.json');
 
 export function ensureDataDirs() {
-  for (const d of [DATA_DIR, COWORK_DATA_DIR, SNAPSHOT_DIR, OUT_DIR, BACKUP_DIR, UPDATES_DIR]) {
+  for (const d of [DATA_DIR, COWORK_DATA_DIR, SNAPSHOT_DIR, OUT_DIR, BACKUP_DIR, UPDATES_DIR, LOG_DIR]) {
     fs.mkdirSync(d, { recursive: true });
   }
 }

@@ -104,13 +104,15 @@ function startWorker() {
     child.on('exit', (code) => {
       clearTimeout(bootTimer);
       rl.close();
-      if (workerProc === child) {
+      const unexpected = workerProc === child;
+      if (unexpected) {
         workerProc = null;
         readyPromise = null;
       }
       const detail = stderrTail.trim();
       const err = new Error(`한글 브리지 워커가 종료되었습니다 (code=${code ?? 'null'})${detail ? `: ${detail}` : ''}`);
       err.code = 'HWP_WORKER_EXIT';
+      if (unexpected) console.error(`[hwp-bridge] ${err.message}`);
       if (!isReady) reject(err);
       failAllPending(err);
     });

@@ -5073,6 +5073,18 @@ $('openBackupDirBtn')?.addEventListener('click', async () => {
   }
 });
 
+$('openLogDirBtn').addEventListener('click', async () => {
+  try {
+    await api('/api/sidebar/open-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'logs' }),
+    });
+  } catch (e) {
+    showAlert(e.message, 'error');
+  }
+});
+
 $('alertCloseBtn').addEventListener('click', hideAlert);
 $('alertActionBtn')?.addEventListener('click', async () => {
   const fn = alertActionHandler;

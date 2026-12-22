@@ -39,8 +39,8 @@ Unlike standalone web AI chats or separate HWPX web editors, `한글 AI 검토` 
 ## Capabilities and Constraints
 
 - **Confirmed capabilities:**
-  - Windows ROT (`!HwpObject.*`) bridge (`bin/hwp-bridge.exe`, `native/HwpBridge.cs`) supporting snapshot extraction (`.hwpx` direct copy, `.hwp` background conversion, unsaved block export), text selection capture, text location jumping (`RepeatFind`), security module DLL registration, and automatic original backups (`data/backups/`).
-  - Auto-docking Edge app window (`bin/hwp-dock.exe`, `native/HwpDocker.cs`, `scripts/hwp-dock.ps1`) with toggleable docking, left/right side, and width (`340–720px`).
+  - Windows ROT (`!HwpObject.*`) bridge (`scripts/hwp-bridge-worker.ps1`) supporting snapshot extraction (`.hwpx` direct copy, `.hwp` background conversion, unsaved block export), text selection capture, text location jumping (`RepeatFind`), security module DLL registration, and automatic original backups (`data/backups/`).
+  - Auto-docking Edge app window (`scripts/hwp-dock.ps1`) with toggleable docking, left/right side, and width (`340–720px`).
   - Two Hangul apply modes: `본문 교체` (keeps current window open, supports `Ctrl+Z`) and `파일 다시 열기` (100% page/layout preservation; preserves original `.hwp` and saves alongside as `_AI반영_*.hwpx`), plus optional Track Changes (`변경추적 포함`).
   - Local Codex CLI worker (`src/codex-manager.mjs`) configurable by model ID and reasoning effort (`low` / `medium` / `high`) with connection check, restart, stop, and live logs.
   - Reference folder scanner (`scripts/pick-path.ps1`, `/api/sidebar/hwp/scan-path`) with nested folder tree, file-extension filters, and per-file/per-folder selection checkboxes.
@@ -66,7 +66,7 @@ Unlike standalone web AI chats or separate HWPX web editors, `한글 AI 검토` 
 - Product documentation and attribution: `README.md`, `NOTICE.md`.
 - Active sidebar frontend: `ui/index.html`, `ui/app.js`, `ui/styles.css`.
 - Local gateway, launcher, and Codex worker: `src/gateway.mjs`, `src/launcher.mjs`, `src/codex-manager.mjs`, `src/hwp-bridge.mjs`.
-- Native Windows Hangul COM bridge and docking utilities: `native/HwpBridge.cs`, `native/HwpDocker.cs`, `scripts/hwp-dock.ps1`, `scripts/pick-path.ps1`.
+- Native Windows Hangul COM bridge and docking utilities: `scripts/hwp-bridge-worker.ps1`, `scripts/hwp-dock.ps1`, `scripts/pick-path.ps1`.
 - **Absences (do not fabricate):** No external marketing copy, user testimonials, published benchmarks, or pricing/SaaS claims exist; this is an internal/personal workplace tool.
 
 ## Product Principles

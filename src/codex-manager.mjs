@@ -635,6 +635,8 @@ export class CodexWorkerManager {
         this.status = 'stopped';
       }
       this._log(`${meta.label} 실행기 종료 (code=${code ?? 'null'}, signal=${signal ?? 'none'})`, code ? 'stderr' : 'stdout');
+      // 실행기 출력에는 문서 내용이 섞일 수 있어 로그 파일에는 종료 사실만 남긴다
+      console.log(`[ai] ${meta.label} 실행기 종료 (code=${code ?? 'null'}, signal=${signal ?? 'none'})`);
     });
 
     // 프로세스가 오류 없이 1.5초 이상 살아 있으면 running으로 표시

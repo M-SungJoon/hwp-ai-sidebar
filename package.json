@@ -12,7 +12,6 @@
     "node": ">=22"
   },
   "scripts": {
-    "build:native": "powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1",
     "build:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -SkipInstaller -UseSystemNodeExe",
     "build:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1",
     "start": "node src/launcher.mjs",

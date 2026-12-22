@@ -6,8 +6,7 @@ data/
 logs/
 vendor/hwpxcowork/logs/
 
-# Built native binaries & release outputs
-bin/*.exe
+# Release outputs
 dist/
 .installed
 

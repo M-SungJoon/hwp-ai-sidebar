@@ -59,16 +59,10 @@ jobs:
       - name: Run syntax verification
         shell: pwsh
         run: |
-          node --check src/app-paths.mjs
-          node --check src/updater.mjs
-          node --check src/gateway.mjs
-          node --check src/launcher.mjs
-          node --check src/codex-manager.mjs
-          node --check src/hwp-bridge.mjs
-          node --check src/hwp-patch-plan.mjs
-          node --check src/hwp-sync.mjs
-          node --check src/storage.mjs
-          node --check ui/app.js
+          foreach ($f in @(Get-ChildItem src/*.mjs) + @(Get-Item ui/app.js)) {
+            node --check $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "문법 오류: $($f.Name)" }
+          }
 
       - name: Run unit tests
         shell: pwsh
