@@ -79,7 +79,7 @@ Copy-SafeTree -Source (Join-Path $Root "scripts") -Destination (Join-Path $Stage
 Copy-SafeTree -Source (Join-Path $Root "vendor\hwpxcowork") -Destination (Join-Path $StagePortable "vendor\hwpxcowork") -ExcludeDirs @("logs", "node_modules")
 
 # Remove dev/build-only scripts from staged package
-foreach ($devOnly in @("scripts\build-release.ps1", "scripts\smoke-test.mjs")) {
+foreach ($devOnly in @("scripts\build-release.ps1", "scripts\install.ps1", "scripts\smoke-test.mjs")) {
     $p = Join-Path $StagePortable $devOnly
     if (Test-Path $p) { Remove-Item -Path $p -Force }
 }

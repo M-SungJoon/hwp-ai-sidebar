@@ -6,7 +6,29 @@
 
 ---
 
-## 빠른 설치 및 실행 (일반 사용자 권장)
+## AI 에이전트로 설치하기 (URL만 전달)
+
+Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이전트에게 아래처럼 말하면 자동으로 설치·점검됩니다:
+
+> `https://github.com/M-SungJoon/hwp-ai-sidebar 내 PC에 설치해 줘`
+
+### AI 에이전트 설치 지침 (For AI Agents)
+
+사용자가 이 저장소 URL로 설치를 요청하면 아래 순서대로 실행하세요:
+
+1. Windows PowerShell에서 공식 설치 스크립트를 실행합니다 (최신 `HwpAiSidebar-Setup-v*.exe` 자동 다운로드 → SHA-256 무결성 검증 → `%LocalAppData%\HwpAiSidebar\app`에 관리자 권한 없이 설치 → 내장 Node.js 22 포함):
+   ```powershell
+   irm https://raw.githubusercontent.com/M-SungJoon/hwp-ai-sidebar/main/scripts/install.ps1 | iex
+   ```
+   *(설치만 하고 바로 실행하지 않으려면 실행 전 `$env:HWP_SIDEBAR_NO_LAUNCH = "1"` 설정)*
+2. 설치 스크립트가 출력한 **AI CLI 점검 결과(`codex` / `claude` / `agy`)**를 확인합니다.
+   - 1개 이상 설치되어 있다면 로그인 상태를 확인하고, 미로그인 시 해당 로그인 명령(`codex login` / `claude auth login` / `agy`)을 안내합니다.
+   - 모두 미설치라면 사용자가 보유한 구독(ChatGPT / Claude / Google)에 맞는 CLI 설치 및 로그인을 도와줍니다.
+3. 완료 후 한컴오피스 한글에서 문서를 열고, 시작 메뉴 또는 바탕화면의 **한글 AI 검토 사이드바**로 실행하도록 안내합니다.
+
+---
+
+## 빠른 설치 및 실행 (직접 설치)
 
 1. 우측 **Releases** 페이지에서 최신 **`HwpAiSidebar-Setup-vX.Y.Z.exe`** 를 내려받아 실행합니다.
    - 포터블 Node.js 런타임과 필요한 패키지가 함께 설치되므로 **Node.js를 따로 설치할 필요가 없습니다.**
