@@ -128,6 +128,49 @@ export class UpdateManager {
     };
   }
 
+  async _checkViaWebRedirect() {
+    try {
+      const resp = await fetch(`https://github.com/${this.repo}/releases/latest`, {
+        method: 'HEAD',
+        redirect: 'manual',
+        headers: { 'User-Agent': `hwp-ai-sidebar/${this.currentVersion}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      const loc = resp.headers.get('location') || '';
+      const m = loc.match(/\/releases\/tag\/([^/?#]+)/i);
+      if (!m) return null;
+      const tag = decodeURIComponent(m[1]);
+      const latestVersion = normalizeVersion(tag);
+      if (!latestVersion) return null;
+      const hasUpdate = compareSemver(latestVersion, this.currentVersion) > 0;
+      const verTag = /^v/i.test(tag) ? tag : `v${tag}`;
+      const assetName = `HwpAiSidebar-Setup-${verTag}.exe`;
+      const downloadUrl = `https://github.com/${this.repo}/releases/download/${encodeURIComponent(tag)}/${assetName}`;
+
+      this._lastCheckMs = Date.now();
+      this.state = {
+        ...this.state,
+        status: hasUpdate ? 'available' : 'up-to-date',
+        hasUpdate,
+        latestVersion,
+        releaseUrl: `https://github.com/${this.repo}/releases/tag/${encodeURIComponent(tag)}`,
+        publishedAt: '',
+        notes: '',
+        installerAsset: {
+          name: assetName,
+          size: 0,
+          downloadUrl,
+          digest: '',
+        },
+        checkedAt: new Date().toISOString(),
+        error: null,
+      };
+      return this.getState();
+    } catch {
+      return null;
+    }
+  }
+
   async check({ force = false } = {}) {
     if (!this.repo) {
       this.state = {
@@ -183,6 +226,10 @@ export class UpdateManager {
         }
 
         if (!resp.ok) {
+          if (resp.status === 403 || resp.status === 429) {
+            const fallback = await this._checkViaWebRedirect();
+            if (fallback) return fallback;
+          }
           throw new Error(`GitHub 릴리스 확인 실패 (HTTP ${resp.status})`);
         }
 

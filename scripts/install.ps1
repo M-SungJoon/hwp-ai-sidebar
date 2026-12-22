@@ -1,4 +1,4 @@
-<#
+﻿<#
   한글 AI 검토 사이드바 (hwp-ai-sidebar) 원클릭 설치 스크립트
   실행: irm https://raw.githubusercontent.com/M-SungJoon/hwp-ai-sidebar/main/scripts/install.ps1 | iex
   선택 환경변수:
@@ -24,36 +24,76 @@ if ($env:OS -ne "Windows_NT") {
     throw "이 프로그램은 Windows(한컴오피스 한글) 환경에서만 설치할 수 있습니다."
 }
 
-# 1. 최신 GitHub Release 조회
-$apiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+# 1. 최신 GitHub Release 조회 (API 한도 초과 시 웹 리디렉션 자동 폴백)
 Write-Host "[1/4] 최신 릴리스 확인 중..."
-$headers = @{
-    "Accept"     = "application/vnd.github+json"
-    "User-Agent" = "hwp-ai-sidebar-installer"
+$tagName = ""
+$assetName = ""
+$downloadUrl = ""
+$sumsUrl = ""
+$sizeMB = $null
+
+try {
+    $apiUrl = "https://api.github.com/repos/$Repo/releases/latest"
+    $headers = @{
+        "Accept"     = "application/vnd.github+json"
+        "User-Agent" = "hwp-ai-sidebar-installer"
+    }
+    $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 15
+    $tagName = [string]$release.tag_name
+    $asset = $release.assets | Where-Object { $_.name -like "HwpAiSidebar-Setup-*.exe" } | Select-Object -First 1
+    if (-not $asset) {
+        $asset = $release.assets | Where-Object { $_.name -like "*.exe" } | Select-Object -First 1
+    }
+    if ($asset -and $asset.browser_download_url) {
+        $assetName = [string]$asset.name
+        $downloadUrl = [string]$asset.browser_download_url
+        if ($asset.size) { $sizeMB = [math]::Round(([double]$asset.size / 1MB), 2) }
+    }
+    $sumsAsset = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+    if ($sumsAsset -and $sumsAsset.browser_download_url) {
+        $sumsUrl = [string]$sumsAsset.browser_download_url
+    }
+} catch {
+    # 사내 공용 IP 등에서 GitHub API rate limit 발생 시 웹 리디렉션으로 최신 태그 해석
+    Write-Host "  (GitHub API 제한 감지 — 웹 릴리스 주소로 자동 전환합니다)" -ForegroundColor DarkYellow
+    $req = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+    $req.Method = "HEAD"
+    $req.AllowAutoRedirect = $false
+    $req.UserAgent = "hwp-ai-sidebar-installer"
+    $req.Timeout = 15000
+    $resp = $req.GetResponse()
+    try {
+        $loc = $resp.Headers["Location"]
+    } finally {
+        $resp.Close()
+    }
+    if ($loc -and $loc -match "/releases/tag/([^/?#]+)") {
+        $tagName = $Matches[1]
+        $verPart = if ($tagName -match "^[vV]") { $tagName } else { "v$tagName" }
+        $assetName = "HwpAiSidebar-Setup-$verPart.exe"
+        $downloadUrl = "https://github.com/$Repo/releases/download/$tagName/$assetName"
+        $sumsUrl = "https://github.com/$Repo/releases/download/$tagName/SHA256SUMS.txt"
+    } else {
+        throw "최신 릴리스 태그를 확인할 수 없습니다. https://github.com/$Repo/releases 에서 직접 설치해 주세요."
+    }
 }
-$release = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 15
-$tagName = [string]$release.tag_name
-$asset = $release.assets | Where-Object { $_.name -like "HwpAiSidebar-Setup-*.exe" } | Select-Object -First 1
-if (-not $asset) {
-    $asset = $release.assets | Where-Object { $_.name -like "*.exe" } | Select-Object -First 1
-}
-if (-not $asset -or -not $asset.browser_download_url) {
+
+if (-not $downloadUrl -or -not $assetName) {
     throw "최신 릴리스($tagName)에서 Setup.exe 파일을 찾을 수 없습니다. https://github.com/$Repo/releases 에서 직접 확인해 주세요."
 }
 
-$downloadUrl = [string]$asset.browser_download_url
 $uri = [Uri]$downloadUrl
 $allowedHosts = @("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
 if ($uri.Scheme -ne "https" -or ($allowedHosts -notcontains $uri.Host.ToLowerInvariant())) {
     throw "허용되지 않은 다운로드 주소입니다: $downloadUrl"
 }
 
-$sizeMB = [math]::Round(([double]$asset.size / 1MB), 2)
-Write-Host "  최신 버전: $tagName ($($asset.name), ${sizeMB}MB)"
+$sizeLabel = if ($sizeMB) { ", ${sizeMB}MB" } else { "" }
+Write-Host "  최신 버전: $tagName ($assetName$sizeLabel)"
 
 if (-not $DryRun) {
     # 2. 설치 파일 다운로드 및 무결성 검증
-    $tmpPath = Join-Path $env:TEMP $asset.name
+    $tmpPath = Join-Path $env:TEMP $assetName
     Write-Host "[2/4] 설치 파일 다운로드 중..."
     Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpPath -Headers @{ "User-Agent" = "hwp-ai-sidebar-installer" } -UseBasicParsing
 
@@ -65,11 +105,10 @@ if (-not $DryRun) {
         }
 
         # SHA256SUMS.txt가 릴리스에 함께 있으면 해시 검증
-        $sumsAsset = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
-        if ($sumsAsset -and $sumsAsset.browser_download_url) {
+        if ($sumsUrl) {
             try {
-                $sumsText = Invoke-RestMethod -Uri $sumsAsset.browser_download_url -Headers @{ "User-Agent" = "hwp-ai-sidebar-installer" } -TimeoutSec 10
-                $expectedLine = ($sumsText -split "`r?`n") | Where-Object { $_ -match ([regex]::Escape($asset.name) + "\s*$") } | Select-Object -First 1
+                $sumsText = Invoke-RestMethod -Uri $sumsUrl -Headers @{ "User-Agent" = "hwp-ai-sidebar-installer" } -TimeoutSec 10
+                $expectedLine = ($sumsText -split "`r?`n") | Where-Object { $_ -match ([regex]::Escape($assetName) + "\s*$") } | Select-Object -First 1
                 if ($expectedLine -and $expectedLine -match "^([0-9a-fA-F]{64})\s+") {
                     $expectedHash = $Matches[1].ToLowerInvariant()
                     $actualHash = (Get-FileHash -Path $tmpPath -Algorithm SHA256).Hash.ToLowerInvariant()
