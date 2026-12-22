@@ -89,7 +89,15 @@
               <button type="button" class="provider-btn" role="radio" aria-checked="false" data-provider="claude-code">Claude</button>
               <button type="button" class="provider-btn" role="radio" aria-checked="false" data-provider="antigravity">Gemini (AGY)</button>
             </div>
-            <div class="hint provider-hint" id="aiProviderHint">ChatGPT 구독 계정 (codex login · API 키 미사용)</div>
+            <div class="hint provider-hint" id="aiProviderHint">ChatGPT 구독 계정 (Codex 앱 로그인 또는 codex login · API 키 미사용)</div>
+            <div class="cli-detect-row" id="aiCliDetectRow">
+              <span class="cli-detect-text" id="aiCliDetectText">실행 파일 확인 중...</span>
+              <button type="button" class="link-btn" id="aiCliPathToggleBtn" aria-expanded="false" aria-controls="aiCliPathRow">경로 지정</button>
+            </div>
+            <div class="form-row hidden" id="aiCliPathRow">
+              <label class="sr-only" for="aiCliPathInput">AI CLI 실행 파일 경로</label>
+              <input type="text" id="aiCliPathInput" placeholder="실행 파일 전체 경로 (비워두면 자동 감지)" />
+            </div>
             <div class="form-row ai-model-row">
               <label class="sr-only" for="aiModelSelect">모델 선택</label>
               <select id="aiModelSelect" aria-label="모델 선택">

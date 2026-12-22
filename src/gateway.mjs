@@ -21,6 +21,7 @@ import {
   normalizeProvider,
   getProviderMeta,
   sanitizeEffort,
+  detectProviderCli,
 } from './codex-manager.mjs';
 import {
   ROOT,
@@ -116,7 +117,7 @@ function writeExceptions(list) {
 function defaultAiSettings() {
   const profiles = {};
   for (const id of AI_PROVIDER_ORDER) {
-    profiles[id] = { model: '', effort: AI_PROVIDERS[id].defaultEffort };
+    profiles[id] = { model: '', effort: AI_PROVIDERS[id].defaultEffort, cliPath: '' };
   }
   return { provider: 'codex', profiles };
 }
@@ -133,6 +134,7 @@ function normalizeAiSettings(raw) {
       profiles[id] = {
         model: String(p.model ?? '').trim(),
         effort: sanitizeEffort(id, p.effort, { allowEmpty: true }),
+        cliPath: String(p.cliPath ?? '').trim(),
       };
     }
   }
@@ -152,15 +154,16 @@ function readAiSettings() {
   }
 }
 
-function writeAiSettings({ provider, model, effort } = {}) {
+function writeAiSettings({ provider, model, effort, cliPath } = {}) {
   const cur = readAiSettings();
   const nextProvider = provider !== undefined ? normalizeProvider(provider) : cur.provider;
   const profiles = { ...cur.profiles };
-  const prevProfile = profiles[nextProvider] || { model: '', effort: getProviderMeta(nextProvider).defaultEffort };
-  if (model !== undefined || effort !== undefined) {
+  const prevProfile = profiles[nextProvider] || { model: '', effort: getProviderMeta(nextProvider).defaultEffort, cliPath: '' };
+  if (model !== undefined || effort !== undefined || cliPath !== undefined) {
     profiles[nextProvider] = {
       model: model !== undefined ? String(model ?? '').trim() : prevProfile.model,
       effort: effort !== undefined ? sanitizeEffort(nextProvider, effort, { allowEmpty: true }) : prevProfile.effort,
+      cliPath: cliPath !== undefined ? String(cliPath ?? '').trim() : prevProfile.cliPath,
     };
   }
   const next = { provider: nextProvider, profiles };
@@ -848,7 +851,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
         codex.mcpUrl = getMcpUrl();
         if (wasRunning) {
           await codex.stop().catch(() => {});
-          codex.start({ provider: codex.provider, model: codex.model, effort: codex.effort });
+          codex.start({ provider: codex.provider, model: codex.model, effort: codex.effort, cliPath: codex.cliPath });
         }
       }
     }
@@ -869,19 +872,21 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   await bootCore({ isRestart: false });
 
   const initialAi = readAiSettings();
-  const initialProfile = initialAi.profiles[initialAi.provider] || { model: '', effort: 'medium' };
+  const initialProfile = initialAi.profiles[initialAi.provider] || { model: '', effort: 'medium', cliPath: '' };
   codex = new CodexWorkerManager({
     mcpUrl: getMcpUrl(),
     token,
     provider: initialAi.provider,
     model: initialProfile.model,
     effort: initialProfile.effort,
+    cliPath: initialProfile.cliPath,
   });
   if (autoStartCodex) {
     codex.start({
       provider: initialAi.provider,
       model: initialProfile.model,
       effort: initialProfile.effort,
+      cliPath: initialProfile.cliPath,
     });
   }
 
@@ -949,6 +954,9 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       const msg = typeof payload === 'object' ? (payload.message || payload.error || JSON.stringify(payload)) : String(payload);
       const err = new Error(msg || `코어 API 오류 (${res.status})`);
       err.status = res.status;
+      if (payload && typeof payload === 'object' && payload.code) {
+        err.code = String(payload.code);
+      }
       throw err;
     }
     return payload;
@@ -989,7 +997,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     res.json({ ok: true, port, corePort: coreState.port, coreAlive: coreState.alive, mcpUrl: getMcpUrl() });
   });
 
-  async function fetchAiProvidersCatalog() {
+  async function fetchAiProvidersCatalog(aiSettings = readAiSettings()) {
     let coreKinds = null;
     try {
       const view = await coreFetch('/api/me/ai-run');
@@ -1003,6 +1011,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       const meta = AI_PROVIDERS[id];
       const coreKind = coreKinds?.get(id);
       const liveModels = Array.isArray(coreKind?.models) && coreKind.models.length ? coreKind.models : null;
+      const customCmd = aiSettings?.profiles?.[id]?.cliPath || '';
+      const detectedCli = detectProviderCli(id, { customCommand: customCmd });
       return {
         id: meta.id,
         label: meta.label,
@@ -1012,6 +1022,12 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
         defaultEffort: meta.defaultEffort,
         models: liveModels || (Array.isArray(meta.defaultModels) ? meta.defaultModels : []),
         modelsFrom: liveModels ? (coreKind?.modelsFrom || 'live') : 'default',
+        detectedCli: {
+          found: detectedCli.found,
+          command: detectedCli.command,
+          source: detectedCli.source,
+          sourceLabel: detectedCli.sourceLabel,
+        },
       };
     });
   }
@@ -1024,7 +1040,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     } catch (e) {
       hwpError = e.message;
     }
-    const aiProviders = await fetchAiProvidersCatalog();
+    const aiSettings = readAiSettings();
+    const aiProviders = await fetchAiProvidersCatalog(aiSettings);
     res.json({
       ok: true,
       hwp,
@@ -1032,7 +1049,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       session,
       codex: codex.info(),
       aiProviders,
-      aiSettings: readAiSettings(),
+      aiSettings,
       core: {
         alive: coreState.alive,
         port: coreState.port,
@@ -1070,19 +1087,37 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     const encodedName = encodeURIComponent(fileName.endsWith('.hwpx') ? fileName : `${fileName}.hwpx`);
 
     let doc;
-    if (session.docId && !newSession && session.sourcePath && session.sourcePath === snap.sourcePath) {
-      doc = await coreFetch(`/api/docs/${session.docId}/upload`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodedName },
-        body: bytes,
-      });
-    } else {
-      doc = await coreFetch('/api/docs', {
+    let sessionReset = false;
+    let resetReason = '';
+    const createFreshDoc = async () => {
+      const created = await coreFetch('/api/docs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodedName },
         body: bytes,
       });
-      session.docId = doc.id;
+      session.docId = created.id;
+      return created;
+    };
+
+    if (session.docId && !newSession && session.sourcePath && session.sourcePath === snap.sourcePath) {
+      try {
+        doc = await coreFetch(`/api/docs/${session.docId}/upload`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodedName },
+          body: bytes,
+        });
+      } catch (uploadErr) {
+        const isSectionMismatch = uploadErr?.code === 'SECTIONS'
+          || (uploadErr?.status === 409 && /구역 수가 다른 편집본|SECTIONS/i.test(String(uploadErr?.message || '')));
+        const isDocMissing = uploadErr?.status === 404;
+        if (!isSectionMismatch && !isDocMissing) throw uploadErr;
+        // 구역 수가 달라 기존 문서에 덮어쓸 수 없는 경우(또는 이전 문서가 사라진 경우) 새 검토 세션으로 자동 전환
+        doc = await createFreshDoc();
+        sessionReset = true;
+        resetReason = isSectionMismatch ? 'sections-changed' : 'doc-missing';
+      }
+    } else {
+      doc = await createFreshDoc();
     }
 
     session.title = doc.title || fileName;
@@ -1100,7 +1135,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     // 연결된 한글 문서 창(hwnd)에만 도킹되도록 고정
     writeDockState({ targetHwnd: session.hwnd, targetDocName: session.sourceName });
 
-    res.json({ ok: true, session, snapshot: snap, doc });
+    res.json({ ok: true, session, snapshot: snap, doc, sessionReset, resetReason });
   }));
 
   // 테스트/수동 사용을 위해 로컬 .hwpx 파일 직접 업로드도 지원
@@ -1929,37 +1964,42 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     res.json(result);
   }));
 
-  // AI 모델·추론 강도 설정 즉시 저장 (실행기 재시작 없이 다음 검토 요청부터 적용)
+  // AI 모델·추론 강도·실행 파일 경로 설정 즉시 저장 (실행기 재시작 없이 다음 검토 요청부터 적용)
   app.post('/api/sidebar/ai-settings', wrap(async (req, res) => {
     const body = req.body || {};
     const curSettings = readAiSettings();
     const targetProvider = normalizeProvider(body.provider || codex.provider || curSettings.provider);
-    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort };
+    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort, cliPath: '' };
     const nextModel = body.model !== undefined ? String(body.model ?? '').trim() : savedProfile.model;
     const nextEffort = body.effort !== undefined
       ? sanitizeEffort(targetProvider, body.effort, { allowEmpty: true })
       : savedProfile.effort;
+    const nextCliPath = body.cliPath !== undefined ? String(body.cliPath ?? '').trim() : savedProfile.cliPath;
     const aiSettings = writeAiSettings({
       provider: curSettings.provider,
       model: targetProvider === curSettings.provider ? nextModel : undefined,
       effort: targetProvider === curSettings.provider ? nextEffort : undefined,
+      cliPath: targetProvider === curSettings.provider ? nextCliPath : undefined,
     });
     if (targetProvider !== curSettings.provider) {
       const updated = {
         ...aiSettings,
         profiles: {
           ...aiSettings.profiles,
-          [targetProvider]: { model: nextModel, effort: nextEffort },
+          [targetProvider]: { model: nextModel, effort: nextEffort, cliPath: nextCliPath },
         },
       };
       fs.writeFileSync(AI_SETTINGS_PATH, JSON.stringify(updated, null, 2), 'utf-8');
-      return res.json({ ok: true, codex: codex.info(), aiSettings: updated });
+      const aiProviders = await fetchAiProvidersCatalog(updated);
+      return res.json({ ok: true, codex: codex.info(), aiSettings: updated, aiProviders });
     }
     if (codex.provider === targetProvider) {
       codex.model = nextModel;
       codex.effort = nextEffort;
+      codex.cliPath = nextCliPath;
     }
-    res.json({ ok: true, codex: codex.info(), aiSettings });
+    const aiProviders = await fetchAiProvidersCatalog(aiSettings);
+    res.json({ ok: true, codex: codex.info(), aiSettings, aiProviders });
   }));
 
   // AI 실행기 워커 제어 (Codex · Claude Code · Gemini Antigravity)
@@ -1967,16 +2007,18 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     const body = req.body || {};
     const curSettings = readAiSettings();
     const targetProvider = normalizeProvider(body.provider || codex.provider || curSettings.provider);
-    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort };
+    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort, cliPath: '' };
     const nextModel = body.model !== undefined ? String(body.model ?? '').trim() : savedProfile.model;
     const nextEffort = body.effort !== undefined
       ? sanitizeEffort(targetProvider, body.effort, { allowEmpty: true })
       : savedProfile.effort;
+    const nextCliPath = body.cliPath !== undefined ? String(body.cliPath ?? '').trim() : savedProfile.cliPath;
 
-    const aiSettings = writeAiSettings({ provider: targetProvider, model: nextModel, effort: nextEffort });
+    const aiSettings = writeAiSettings({ provider: targetProvider, model: nextModel, effort: nextEffort, cliPath: nextCliPath });
     await codex.stop();
-    const info = codex.start({ provider: targetProvider, model: nextModel, effort: nextEffort });
-    res.json({ ok: true, codex: info, aiSettings });
+    const info = codex.start({ provider: targetProvider, model: nextModel, effort: nextEffort, cliPath: nextCliPath });
+    const aiProviders = await fetchAiProvidersCatalog(aiSettings);
+    res.json({ ok: true, codex: info, aiSettings, aiProviders });
   }));
 
   app.post('/api/sidebar/codex/stop', wrap(async (req, res) => {
@@ -1987,12 +2029,13 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     const body = req.body || {};
     const curSettings = readAiSettings();
     const targetProvider = normalizeProvider(body.provider || codex.provider || curSettings.provider);
-    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort };
+    const savedProfile = curSettings.profiles[targetProvider] || { model: '', effort: getProviderMeta(targetProvider).defaultEffort, cliPath: '' };
     const checkModel = body.model !== undefined ? String(body.model ?? '').trim() : savedProfile.model;
     const checkEffort = body.effort !== undefined
       ? sanitizeEffort(targetProvider, body.effort, { allowEmpty: true })
       : savedProfile.effort;
-    const check = await codex.check({ provider: targetProvider, model: checkModel, effort: checkEffort });
+    const checkCliPath = body.cliPath !== undefined ? String(body.cliPath ?? '').trim() : savedProfile.cliPath;
+    const check = await codex.check({ provider: targetProvider, model: checkModel, effort: checkEffort, cliPath: checkCliPath });
     res.json({ ok: check.ok, ...(check.error ? { error: check.error } : {}), check, codex: codex.info() });
   }));
 

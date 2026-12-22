@@ -485,15 +485,17 @@ function getSavedProfile(providerId) {
     return {
       model: String(fromSettings.model || '').trim(),
       effort: fromSettings.effort != null ? String(fromSettings.effort) : info.defaultEffort,
+      cliPath: String(fromSettings.cliPath || '').trim(),
     };
   }
   if (state.codex?.provider === providerId) {
     return {
       model: String(state.codex.model || '').trim(),
       effort: state.codex.effort != null ? String(state.codex.effort) : info.defaultEffort,
+      cliPath: String(state.codex.cliPath || '').trim(),
     };
   }
-  return { model: '', effort: info.defaultEffort };
+  return { model: '', effort: info.defaultEffort, cliPath: '' };
 }
 
 function getDraftProfile(providerId) {
@@ -506,7 +508,9 @@ function getDraftProfile(providerId) {
   return {
     model: saved.model,
     effort: saved.effort,
+    cliPath: saved.cliPath || '',
     customMode: Boolean(saved.model && !knownIds.has(saved.model)),
+    cliPathOpen: Boolean(saved.cliPath),
   };
 }
 
@@ -515,11 +519,15 @@ function captureCurrentSettingsDraft() {
   const modelSel = $('aiModelSelect');
   const customInput = $('codexModelInput');
   const effortSel = $('codexEffortSelect');
+  const cliInput = $('aiCliPathInput');
+  const cliRow = $('aiCliPathRow');
   if (!modelSel || !effortSel) return;
   const customMode = modelSel.value === '__custom__';
   const model = customMode ? String(customInput?.value || '').trim() : String(modelSel.value || '').trim();
   const effort = String(effortSel.value || '').trim();
-  state.settingsDraftProfiles[providerId] = { model, effort, customMode };
+  const cliPath = String(cliInput?.value || '').trim();
+  const cliPathOpen = Boolean(cliPath) || (cliRow ? !cliRow.classList.contains('hidden') : false);
+  state.settingsDraftProfiles[providerId] = { model, effort, cliPath, customMode, cliPathOpen };
 }
 
 function getSelectedSettingsFormValues() {
@@ -527,12 +535,14 @@ function getSelectedSettingsFormValues() {
   const modelSel = $('aiModelSelect');
   const customInput = $('codexModelInput');
   const effortSel = $('codexEffortSelect');
+  const cliInput = $('aiCliPathInput');
   const customMode = modelSel?.value === '__custom__';
   const model = customMode
     ? String(customInput?.value || '').trim()
     : String(modelSel?.value || '').trim();
   const effort = String(effortSel?.value ?? '').trim();
-  return { provider, model, effort };
+  const cliPath = String(cliInput?.value ?? '').trim();
+  return { provider, model, effort, cliPath };
 }
 
 function renderAiSettingsPanel({ forceValues = false } = {}) {
@@ -566,12 +576,45 @@ function renderAiSettingsPanel({ forceValues = false } = {}) {
     hint.textContent = draftInfo.loginHint || '';
   }
 
+  // CLI 자동 감지 상태 및 경로 입력란
+  const draft = getDraftProfile(draftProvider);
+  const detectText = $('aiCliDetectText');
+  const cliPathRow = $('aiCliPathRow');
+  const cliPathInput = $('aiCliPathInput');
+  const cliToggleBtn = $('aiCliPathToggleBtn');
+  const det = draftInfo.detectedCli;
+  if (detectText) {
+    if (det?.found) {
+      detectText.textContent = `감지됨: ${det.sourceLabel}`;
+      detectText.className = 'cli-detect-text is-found';
+      detectText.title = det.command || det.sourceLabel;
+    } else if (det) {
+      detectText.textContent = det.sourceLabel || '실행 파일을 찾지 못했습니다';
+      detectText.className = 'cli-detect-text is-missing';
+      detectText.title = det.command || det.sourceLabel || '';
+    } else {
+      detectText.textContent = '자동 감지 사용 중';
+      detectText.className = 'cli-detect-text';
+      detectText.title = '';
+    }
+  }
+  if (cliPathRow && cliPathInput) {
+    const showCliInput = Boolean(draft.cliPathOpen || draft.cliPath || (det && !det.found));
+    cliPathRow.classList.toggle('hidden', !showCliInput);
+    if (cliToggleBtn) {
+      cliToggleBtn.setAttribute('aria-expanded', String(showCliInput));
+      cliToggleBtn.textContent = showCliInput ? '경로 숨기기' : '경로 지정';
+    }
+    if (forceValues || document.activeElement !== cliPathInput) {
+      cliPathInput.value = draft.cliPath || '';
+    }
+  }
+
   // 모델 목록 & 드롭다운 갱신
   const modelSel = $('aiModelSelect');
   const customRow = $('customModelRow');
   const customInput = $('codexModelInput');
   const effortSel = $('codexEffortSelect');
-  const draft = getDraftProfile(draftProvider);
   const models = Array.isArray(draftInfo.models) ? draftInfo.models : [];
   const knownIds = new Set(models.map((m) => m.id));
 
@@ -2629,12 +2672,23 @@ async function syncFromHangul({ newSession = false } = {}) {
         newSession,
       }),
     });
+    const prevDocId = state.session?.docId || '';
     state.session = res.session;
     state.hwpSyncNeeded = null;
     state.editingProposal = null;
-    if (newSession) state.composerExpandedOverride = null;
+    const switchedDoc = Boolean(res.sessionReset || newSession || (prevDocId && prevDocId !== res.session?.docId));
+    if (switchedDoc) {
+      state.selectedPids.clear();
+      state.expandedGroups.clear();
+      state.groupLocateCursor.clear();
+      state.categoryFilters.clear();
+      state.composerExpandedOverride = null;
+    }
     const methodLabel = SYNC_METHOD_LABELS[res.session.syncMethod] || '문서 동기화 완료';
-    showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다 (${methodLabel}).`, 'success');
+    const resetNote = res.sessionReset && res.resetReason === 'sections-changed'
+      ? ' · 구역 구조가 달라 새 검토 세션으로 열었습니다'
+      : '';
+    showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다 (${methodLabel}${resetNote}).`, 'success');
     await pollState();
   } catch (e) {
     showAlert(e.message, 'error');
@@ -4514,19 +4568,45 @@ $('aiProviderToggle')?.addEventListener('click', (e) => {
 });
 
 async function persistAiModelEffortDraft() {
-  const { provider, model, effort } = getSelectedSettingsFormValues();
+  const { provider, model, effort, cliPath } = getSelectedSettingsFormValues();
   try {
     const res = await api('/api/sidebar/ai-settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, model, effort }),
+      body: JSON.stringify({ provider, model, effort, cliPath }),
     });
     if (res.aiSettings) state.aiSettings = res.aiSettings;
+    if (Array.isArray(res.aiProviders) && res.aiProviders.length) state.aiProviders = res.aiProviders;
     if (res.codex) state.codex = res.codex;
+    renderAiSettingsPanel({ forceValues: false });
   } catch {
     // 구버전 서버 실행 중이거나 일시 오류 시 현재 세션 드래프트 유지
   }
 }
+
+$('aiCliPathToggleBtn')?.addEventListener('click', () => {
+  const row = $('aiCliPathRow');
+  const btn = $('aiCliPathToggleBtn');
+  if (!row) return;
+  const nextOpen = row.classList.contains('hidden');
+  row.classList.toggle('hidden', !nextOpen);
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(nextOpen));
+    btn.textContent = nextOpen ? '경로 숨기기' : '경로 지정';
+  }
+  const providerId = state.settingsDraftProvider || getActiveProviderId();
+  const cur = getDraftProfile(providerId);
+  state.settingsDraftProfiles[providerId] = { ...cur, cliPathOpen: nextOpen };
+  if (nextOpen) $('aiCliPathInput')?.focus();
+});
+
+$('aiCliPathInput')?.addEventListener('input', () => {
+  captureCurrentSettingsDraft();
+});
+$('aiCliPathInput')?.addEventListener('change', () => {
+  captureCurrentSettingsDraft();
+  persistAiModelEffortDraft();
+});
 
 $('aiModelSelect')?.addEventListener('change', () => {
   const modelSel = $('aiModelSelect');
@@ -4556,7 +4636,7 @@ $('codexEffortSelect')?.addEventListener('change', () => {
   persistAiModelEffortDraft();
 });
 
-async function switchAiProvider({ provider, model, effort } = {}) {
+async function switchAiProvider({ provider, model, effort, cliPath } = {}) {
   const prevProvider = getActiveProviderId();
   const targetInfo = getProviderInfo(provider);
   const restartBtn = $('codexRestartBtn');
@@ -4568,6 +4648,7 @@ async function switchAiProvider({ provider, model, effort } = {}) {
     const body = { provider };
     if (model !== undefined) body.model = model;
     if (effort !== undefined) body.effort = effort;
+    if (cliPath !== undefined) body.cliPath = cliPath;
     const res = await api('/api/sidebar/codex/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4575,6 +4656,7 @@ async function switchAiProvider({ provider, model, effort } = {}) {
     });
     state.codex = res.codex;
     if (res.aiSettings) state.aiSettings = res.aiSettings;
+    if (Array.isArray(res.aiProviders) && res.aiProviders.length) state.aiProviders = res.aiProviders;
     state.settingsDraftProvider = res.codex?.provider || provider;
     delete state.settingsDraftProfiles[state.settingsDraftProvider];
     renderHeader();
@@ -4599,12 +4681,12 @@ $('codexCheckBtn').addEventListener('click', async () => {
   btn.disabled = true;
   btn.textContent = '점검 중...';
   try {
-    const { provider, model, effort } = getSelectedSettingsFormValues();
+    const { provider, model, effort, cliPath } = getSelectedSettingsFormValues();
     const info = getProviderInfo(provider);
     const res = await api('/api/sidebar/codex/check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, model, effort }),
+      body: JSON.stringify({ provider, model, effort, cliPath }),
     });
     state.codex = res.codex;
     renderHeader();
@@ -4620,10 +4702,10 @@ $('codexCheckBtn').addEventListener('click', async () => {
 });
 
 $('codexRestartBtn').addEventListener('click', () => {
-  const { provider, model, effort } = getSelectedSettingsFormValues();
+  const { provider, model, effort, cliPath } = getSelectedSettingsFormValues();
   const isSwitch = provider !== getActiveProviderId();
   const info = getProviderInfo(provider);
-  const run = () => switchAiProvider({ provider, model, effort, source: 'settings' });
+  const run = () => switchAiProvider({ provider, model, effort, cliPath, source: 'settings' });
   if (isRequestRunning()) {
     showInlineConfirm({
       containerId: 'codexStopConfirm',

@@ -34,9 +34,9 @@ Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이�
    - 포터블 Node.js 런타임과 필요한 패키지가 함께 설치되므로 **Node.js를 따로 설치할 필요가 없습니다.**
    - `%LocalAppData%\HwpAiSidebar\app`에 설치되어 **Windows 관리자 권한 없이** 설치·업데이트됩니다.
    - 사용자 설정·예외 규칙·문서 백업은 `%LocalAppData%\HwpAiSidebar\data`에 분리 저장되므로 업데이트해도 유지됩니다.
-2. 사용할 **AI CLI 중 하나 이상을 본인 계정으로 로그인**합니다 (별도 API 키 불필요, 사이드바에서 언제든 전환 가능):
-   - **Codex (ChatGPT 구독)**: `codex login`
-   - **Claude (Claude 구독)**: `claude auth login`
+2. 사용할 **AI 앱 또는 CLI 중 하나 이상을 본인 계정으로 로그인**합니다 (별도 API 키 불필요, 사이드바에서 언제든 전환 가능):
+   - **Codex (ChatGPT 구독)**: Windows Codex 앱 로그인(내장 CLI 자동 감지) 또는 `codex login`
+   - **Claude (Claude 구독)**: `claude auth login` (Claude 앱 내장 CLI 및 `~/.local/bin` 자동 감지)
    - **Gemini (Antigravity)**: `agy` 실행 후 Google 계정 로그인
 3. 한컴오피스 한글에서 검토할 문서(`.hwpx` 또는 `.hwp`)를 열고, 시작 메뉴 또는 바탕화면의 **한글 AI 검토 사이드바**를 실행합니다.
 4. *(선택, 권장)* 매번 뜨는 한글 파일접근 보안 팝업을 끄려면 한컴디벨로퍼의 `FilePathCheckerModuleExample.dll`을 사이드바 우측 상단 **`⚙ 설정 → 한글 파일접근 보안 모듈`**에서 한 번 등록하세요.

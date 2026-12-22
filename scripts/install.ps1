@@ -140,19 +140,56 @@ if (-not $DryRun) {
     Write-Host "[3/4] DRY_RUN 모드: 설치 건너뜀"
 }
 
-# 4. AI CLI 환경 점검
-Write-Host "[4/4] AI CLI 설치 상태 점검 중..."
+# 4. AI CLI / 데스크톱 앱 환경 점검
+Write-Host "[4/4] AI 앱 · CLI 설치 상태 점검 중..."
+function Find-AiCliPath {
+    param([string]$Cmd)
+    $cmdInfo = Get-Command $Cmd -ErrorAction SilentlyContinue
+    if ($cmdInfo) { return $cmdInfo.Source }
+    if ($Cmd -eq "codex") {
+        $npmCmd = Join-Path $env:APPDATA "npm\codex.cmd"
+        if (Test-Path $npmCmd) { return $npmCmd }
+        $pkgKeys = Get-ItemProperty -Path "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_*" -ErrorAction SilentlyContinue
+        foreach ($p in ($pkgKeys | Sort-Object PSChildName -Descending)) {
+            $exe = Join-Path $p.PackageRootFolder "app\resources\codex.exe"
+            if (Test-Path $exe) { return "$exe (Codex 앱 내장)" }
+        }
+    } elseif ($Cmd -eq "claude") {
+        $localBin = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
+        if (Test-Path $localBin) { return $localBin }
+        $npmCmd = Join-Path $env:APPDATA "npm\claude.cmd"
+        if (Test-Path $npmCmd) { return $npmCmd }
+        $desktopDir = Join-Path $env:APPDATA "Claude\claude-code"
+        if (Test-Path $desktopDir) {
+            $sub = Get-ChildItem $desktopDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+            foreach ($d in $sub) {
+                $exe = Join-Path $d.FullName "claude.exe"
+                if (Test-Path $exe) { return "$exe (Claude 앱 내장)" }
+            }
+        }
+    } elseif ($Cmd -eq "agy") {
+        foreach ($cand in @(
+            (Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe"),
+            (Join-Path $env:USERPROFILE ".gemini\bin\agy.exe"),
+            (Join-Path $env:USERPROFILE ".local\bin\agy.exe")
+        )) {
+            if (Test-Path $cand) { return $cand }
+        }
+    }
+    return $null
+}
+
 $cliChecks = @(
-    @{ Name = "Codex (ChatGPT 구독)"; Cmd = "codex"; Login = "codex login" },
+    @{ Name = "Codex (ChatGPT 구독)"; Cmd = "codex"; Login = "Codex 앱 로그인 또는 codex login" },
     @{ Name = "Claude Code (Claude 구독)"; Cmd = "claude"; Login = "claude auth login" },
     @{ Name = "Gemini (Antigravity)"; Cmd = "agy"; Login = "agy 실행 후 Google 로그인" }
 )
 $foundClis = @()
 foreach ($c in $cliChecks) {
-    $cmdInfo = Get-Command $c.Cmd -ErrorAction SilentlyContinue
-    if ($cmdInfo) {
+    $resolved = Find-AiCliPath -Cmd $c.Cmd
+    if ($resolved) {
         $foundClis += $c.Name
-        Write-Host "  [OK] $($c.Name): $($cmdInfo.Source)" -ForegroundColor Green
+        Write-Host "  [OK] $($c.Name): $resolved" -ForegroundColor Green
     } else {
         Write-Host "  [--] $($c.Name): 미설치 (사용 시 '$($c.Login)')" -ForegroundColor DarkGray
     }
@@ -164,8 +201,8 @@ Write-Host "설치 위치: $InstallDir"
 Write-Host "데이터/백업: $DataDir"
 if ($foundClis.Count -eq 0) {
     Write-Host ""
-    Write-Host "[안내] 설치된 AI CLI가 아직 없습니다. 아래 중 사용할 1개를 설치·로그인해 주세요:" -ForegroundColor Yellow
-    Write-Host "  - Codex (ChatGPT 구독): npm install -g @openai/codex && codex login"
+    Write-Host "[안내] 설치된 AI 앱/CLI가 아직 없습니다. 아래 중 사용할 1개를 설치·로그인해 주세요:" -ForegroundColor Yellow
+    Write-Host "  - Codex (ChatGPT 구독): Windows Codex 앱 설치·로그인 또는 npm install -g @openai/codex && codex login"
     Write-Host "  - Claude (Claude 구독): claude auth login"
     Write-Host "  - Gemini (Antigravity): agy 실행 후 Google 로그인"
 }

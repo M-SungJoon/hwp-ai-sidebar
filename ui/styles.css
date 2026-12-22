@@ -583,7 +583,34 @@ code {
 }
 
 .provider-hint {
+  margin-bottom: 4px;
+}
+
+.cli-detect-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 6px;
+  font-size: 0.75rem;
+}
+
+.cli-detect-text {
+  min-width: 0;
+  flex: 1;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cli-detect-text.is-found {
+  color: var(--success-ink);
+}
+
+.cli-detect-text.is-missing {
+  color: var(--danger-ink);
+  font-weight: 600;
 }
 
 .ai-model-row #aiModelSelect {
