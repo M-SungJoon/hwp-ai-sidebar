@@ -1400,31 +1400,6 @@ textarea#instructionInput::placeholder {
   margin-top: 8px;
 }
 
-.composer-provider-select {
-  flex: 0 0 auto;
-  min-width: 108px;
-  max-width: 132px;
-  min-height: 34px;
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius-sm);
-  padding: 5px 8px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  font-family: inherit;
-  color: var(--text);
-  background: var(--surface-2);
-  cursor: pointer;
-}
-
-.composer-provider-select:hover:not(:disabled) {
-  background: #e2e8f0;
-}
-
-.composer-provider-select:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
 .hint {
   font-size: 0.75rem;
   color: var(--muted);

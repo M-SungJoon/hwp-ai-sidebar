@@ -868,15 +868,6 @@ function renderHeader() {
     cxChip.title = `${parts.join(' · ')} (클릭해 AI 연결 설정 열기)`;
   }
 
-  // 컴포저 빠른 AI 연결 선택 드롭다운 동기화
-  const composerProviderSel = $('composerProviderSelect');
-  if (composerProviderSel) {
-    if (document.activeElement !== composerProviderSel && composerProviderSel.value !== activeProvider) {
-      composerProviderSel.value = activeProvider;
-    }
-    composerProviderSel.disabled = state.busy || isRequestRunning();
-  }
-
   // Dock button
   const dockBtn = $('dockToggleBtn');
   const dockEnabled = Boolean(state.dock?.enabled);
@@ -4559,16 +4550,14 @@ $('codexEffortSelect')?.addEventListener('change', () => {
   persistAiModelEffortDraft();
 });
 
-async function switchAiProvider({ provider, model, effort, source = 'settings' } = {}) {
+async function switchAiProvider({ provider, model, effort } = {}) {
   const prevProvider = getActiveProviderId();
   const targetInfo = getProviderInfo(provider);
   const restartBtn = $('codexRestartBtn');
-  const composerSel = $('composerProviderSelect');
   if (restartBtn) {
     restartBtn.disabled = true;
     restartBtn.textContent = provider !== prevProvider ? '전환 중...' : '재시작 중...';
   }
-  if (composerSel) composerSel.disabled = true;
   try {
     const body = { provider };
     if (model !== undefined) body.model = model;
@@ -4587,11 +4576,10 @@ async function switchAiProvider({ provider, model, effort, source = 'settings' }
     const verb = provider !== prevProvider ? `${targetInfo.label}로 AI 연결을 전환했습니다.` : `${targetInfo.label} 실행기를 재시작했습니다.`;
     showAlert(verb, 'success', 3200);
     // 새 프로바이더의 모델 목록(codex debug models / agy models)이 보고되면 빠르게 반영되도록 2.5초 뒤 한 번 갱신
-    if (source === 'composer' || provider !== prevProvider) {
+    if (provider !== prevProvider) {
       setTimeout(() => { pollState({ background: true }); }, 2500);
     }
   } catch (e) {
-    if (composerSel) composerSel.value = prevProvider;
     showAlert(e.message, 'error');
   } finally {
     if (restartBtn) restartBtn.disabled = false;
@@ -4599,17 +4587,6 @@ async function switchAiProvider({ provider, model, effort, source = 'settings' }
     renderAiSettingsPanel({ forceValues: false });
   }
 }
-
-$('composerProviderSelect')?.addEventListener('change', async (e) => {
-  const nextProvider = e.target.value;
-  if (!nextProvider || nextProvider === getActiveProviderId()) return;
-  if (isRequestRunning()) {
-    e.target.value = getActiveProviderId();
-    showAlert('진행 중인 AI 검토가 끝난 뒤 AI 연결을 전환해 주세요.', 'info');
-    return;
-  }
-  await switchAiProvider({ provider: nextProvider, source: 'composer' });
-});
 
 $('codexCheckBtn').addEventListener('click', async () => {
   const btn = $('codexCheckBtn');
