@@ -183,7 +183,7 @@ export async function applyHwpxToHwp({
   if (expectedPath) opts['expected-path'] = expectedPath;
   if (expectedName) opts['expected-name'] = expectedName;
   if (force) opts['force'] = 'true';
-  if (locate && (locate.text || locate.context || locate.anchor)) {
+  if (locate && (locate.text || locate.context || locate.anchor || locate.hop1 || locate.hop2)) {
     if (locate.text) opts['locate-text'] = String(locate.text);
     if (locate.context) opts['locate-context'] = String(locate.context);
     if (locate.anchor) opts['locate-anchor'] = String(locate.anchor);
@@ -191,6 +191,14 @@ export async function applyHwpxToHwp({
     if (locate.contextOccurrence > 1) opts['locate-context-occurrence'] = String(locate.contextOccurrence);
     if (locate.inContextOccurrence > 1) opts['locate-in-context-occurrence'] = String(locate.inContextOccurrence);
     if (locate.anchorOccurrence > 1) opts['locate-anchor-occurrence'] = String(locate.anchorOccurrence);
+    if (locate.hop1) opts['locate-hop1'] = String(locate.hop1);
+    if (locate.hop1Occurrence > 1) opts['locate-hop1-occurrence'] = String(locate.hop1Occurrence);
+    if (locate.hop2) opts['locate-hop2'] = String(locate.hop2);
+    if (locate.hop2Occurrence > 1) opts['locate-hop2-occurrence'] = String(locate.hop2Occurrence);
+    if (locate.hop2DocOccurrence > 1) opts['locate-hop2-doc-occurrence'] = String(locate.hop2DocOccurrence);
+    if (locate.afterHopsOccurrence > 1) opts['locate-after-hops-occurrence'] = String(locate.afterHopsOccurrence);
+    if (locate.afterHop1Occurrence > 1) opts['locate-after-hop1-occurrence'] = String(locate.afterHop1Occurrence);
+    if (locate.exactCell) opts['locate-exact-cell'] = 'true';
   }
   return runBridge('apply', opts, 60_000);
 }
@@ -203,6 +211,14 @@ export async function locateTextInHwp({
   contextOccurrence = 1,
   inContextOccurrence = 1,
   anchorOccurrence = 1,
+  hop1 = '',
+  hop1Occurrence = 1,
+  hop2 = '',
+  hop2Occurrence = 1,
+  hop2DocOccurrence = 1,
+  afterHopsOccurrence = 1,
+  afterHop1Occurrence = 1,
+  exactCell = false,
   index = 0,
 }) {
   const opts = { index: String(index) };
@@ -213,6 +229,14 @@ export async function locateTextInHwp({
   if (contextOccurrence > 1) opts['context-occurrence'] = String(contextOccurrence);
   if (inContextOccurrence > 1) opts['in-context-occurrence'] = String(inContextOccurrence);
   if (anchorOccurrence > 1) opts['anchor-occurrence'] = String(anchorOccurrence);
+  if (hop1) opts.hop1 = String(hop1);
+  if (hop1Occurrence > 1) opts['hop1-occurrence'] = String(hop1Occurrence);
+  if (hop2) opts.hop2 = String(hop2);
+  if (hop2Occurrence > 1) opts['hop2-occurrence'] = String(hop2Occurrence);
+  if (hop2DocOccurrence > 1) opts['hop2-doc-occurrence'] = String(hop2DocOccurrence);
+  if (afterHopsOccurrence > 1) opts['after-hops-occurrence'] = String(afterHopsOccurrence);
+  if (afterHop1Occurrence > 1) opts['after-hop1-occurrence'] = String(afterHop1Occurrence);
+  if (exactCell) opts['exact-cell'] = 'true';
   return runBridge('locate', opts, 15_000);
 }
 
