@@ -1,6 +1,6 @@
 {
   "name": "hwp-ai-sidebar",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "한컴오피스 한글용 도킹 AI 검토·선택 반영 사이드바 (hwpx-cowork 코어 기반)",
   "repository": {
     "type": "git",
