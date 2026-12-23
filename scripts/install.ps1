@@ -172,8 +172,9 @@ function Find-AiCliPath {
         if (Test-Path $desktopDir) {
             $sub = Get-ChildItem $desktopDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
             foreach ($d in $sub) {
-                $exe = Join-Path $d.FullName "claude.exe"
-                if (Test-Path $exe) { return "$exe (Claude 앱 내장)" }
+                # 앱 버전에 따라 <버전>\claude.exe 또는 <버전>\<해시>\claude.exe
+                $exe = Get-Item (Join-Path $d.FullName "claude.exe"), (Join-Path $d.FullName "*\claude.exe") -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($exe) { return "$($exe.FullName) (Claude 앱 내장)" }
             }
         }
     } elseif ($Cmd -eq "agy") {

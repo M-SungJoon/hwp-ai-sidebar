@@ -558,9 +558,9 @@ function renderAiSettingsPanel({ forceValues = false } = {}) {
   const badge = $('aiActiveBadge');
   if (badge) {
     const st = state.codex?.status;
-    const statusText = st === 'running' ? '실행 중' : st === 'starting' ? '시작 중' : st === 'error' ? '오류' : '중지됨';
+    const statusText = st === 'running' ? '실행 중' : st === 'starting' ? '시작 중' : st === 'login' ? '로그인 대기' : st === 'error' ? '오류' : '중지됨';
     badge.textContent = `${activeInfo.shortLabel} ${statusText}`;
-    badge.className = `ai-active-badge${st === 'error' ? ' is-error' : (st !== 'running' && st !== 'starting') ? ' is-stopped' : ''}`;
+    badge.className = `ai-active-badge${st === 'error' ? ' is-error' : !['running', 'starting', 'login'].includes(st) ? ' is-stopped' : ''}`;
   }
 
   // 프로바이더 선택 버튼
@@ -576,7 +576,12 @@ function renderAiSettingsPanel({ forceValues = false } = {}) {
   // 로그인 안내
   const hint = $('aiProviderHint');
   if (hint) {
-    hint.textContent = draftInfo.loginHint || '';
+    const failed = state.codex?.status === 'error' && state.codex.provider === draftProvider && state.codex.lastError;
+    const loggingIn = state.codex?.status === 'login' && state.codex.provider === draftProvider;
+    hint.textContent = loggingIn
+      ? `브라우저에서 ${draftInfo.shortLabel} 로그인을 마쳐 주세요. 끝나면 자동으로 연결됩니다.`
+      : failed || draftInfo.loginHint || '';
+    hint.classList.toggle('is-error', Boolean(failed));
   }
 
   // CLI 자동 감지 상태 및 경로 입력란
@@ -688,6 +693,8 @@ function renderAiSettingsPanel({ forceValues = false } = {}) {
     const isRunningOrStarting = state.codex?.status === 'running' || state.codex?.status === 'starting';
     if (draftProvider !== activeProvider) {
       restartBtn.textContent = `${draftInfo.shortLabel}로 전환`;
+    } else if (state.codex?.status === 'login') {
+      restartBtn.textContent = '로그인 다시 열기';
     } else if (!isRunningOrStarting) {
       restartBtn.textContent = `${draftInfo.shortLabel} 시작`;
     } else {
@@ -904,6 +911,9 @@ function renderHeader() {
   } else if (cx?.status === 'starting') {
     cxDot.className = 'chip-dot warn';
     $('codexLabel').textContent = `${pShort} 시작 중`;
+  } else if (cx?.status === 'login') {
+    cxDot.className = 'chip-dot warn';
+    $('codexLabel').textContent = `${pShort} 로그인 대기`;
   } else if (cx?.status === 'error') {
     cxDot.className = 'chip-dot error';
     $('codexLabel').textContent = `${pShort} 오류`;

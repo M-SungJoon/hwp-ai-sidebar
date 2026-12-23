@@ -1327,7 +1327,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
 
     const aiSettings = writeAiSettings({ provider: targetProvider, model: nextModel, effort: nextEffort, cliPath: nextCliPath });
     await codex.stop();
-    const info = codex.start({ provider: targetProvider, model: nextModel, effort: nextEffort, cliPath: nextCliPath });
+    const info = codex.start({ provider: targetProvider, model: nextModel, effort: nextEffort, cliPath: nextCliPath, login: true });
     const aiProviders = await fetchAiProvidersCatalog(aiSettings);
     res.json({ ok: true, codex: info, aiSettings, aiProviders });
   }));

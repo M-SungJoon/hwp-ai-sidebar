@@ -2,8 +2,12 @@ import { spawn, execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveClaudeCommand } from '../vendor/hwpxcowork/server/claude-cli-ai.js';
+import { resolveCodexCommand } from '../vendor/hwpxcowork/server/codex-ai.js';
+import { resolveGoogleCli } from '../vendor/hwpxcowork/server/google-cli-ai.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LOGIN_TIMEOUT_MS = 5 * 60_000;
 const WORKER_SCRIPT = path.join(ROOT, 'vendor', 'hwpxcowork', 'scripts', 'ai-worker.mjs');
 
 export const AI_PROVIDER_ORDER = Object.freeze(['codex', 'claude-code', 'antigravity']);
@@ -243,6 +247,114 @@ function findInSubdirs(parentDir, dirMatcher, relCandidates) {
   return null;
 }
 
+// 필요한 옵션이 없는 구버전으로 확인된 Claude CLI (경로 → 수정 시각). 업데이트되면 수정 시각이 달라져 다시 후보가 된다
+const outdatedClaudeClis = new Map();
+
+function fileMtime(file) {
+  try { return fs.statSync(file).mtimeMs; } catch { return 0; }
+}
+
+function markClaudeCliOutdated(command) {
+  outdatedClaudeClis.set(command.toLowerCase(), fileMtime(command));
+}
+
+function isClaudeCliOutdated(command) {
+  const at = outdatedClaudeClis.get(command.toLowerCase());
+  return at !== undefined && at === fileMtime(command);
+}
+
+/** Claude 앱 내장 CLI: claude-code\\<버전>\\claude.exe (이전 구조) 또는 claude-code\\<버전>\\<해시>\\claude.exe (현재 구조) */
+function findClaudeDesktopCli(rootDir) {
+  const subdirs = (dir) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch {
+      return [];
+    }
+  };
+  for (const version of subdirs(rootDir).sort(compareVersionDesc)) {
+    const versionDir = path.join(rootDir, version);
+    const direct = path.join(versionDir, 'claude.exe');
+    if (isExistingFile(direct)) return direct;
+    const nested = subdirs(versionDir)
+      .map((name) => path.join(versionDir, name, 'claude.exe'))
+      .filter(isExistingFile)
+      .sort((a, b) => fileMtime(b) - fileMtime(a));
+    if (nested.length) return nested[0];
+  }
+  return null;
+}
+
+// 공식 CLI의 브라우저 로그인. required: 코어 실행기가 알리는 '로그인 안 됨' 오류 (API 키로 로그인한 상태는 덮어쓰지 않도록 제외)
+const CLI_LOGIN = Object.freeze({
+  codex: Object.freeze({
+    resolve: resolveCodexCommand,
+    args: ['login'],
+    required: /codex login으로 본인 ChatGPT 계정에 로그인해/,
+    mention: /codex login/,
+    note: 'ChatGPT 앱에 로그인했더라도 Codex 로그인이 따로 필요할 수 있습니다.',
+  }),
+  'claude-code': Object.freeze({
+    resolve: resolveClaudeCommand,
+    args: ['auth', 'login', '--claudeai'],
+    required: /본인 Claude 계정\(구독\)에 로그인해/,
+    mention: /claude auth login/,
+    note: 'Claude 데스크톱 앱에 로그인했더라도 Claude Code 로그인이 따로 필요할 수 있습니다.',
+  }),
+  antigravity: Object.freeze({
+    resolve: (command) => resolveGoogleCli('antigravity', command),
+    args: ['login'],
+    required: /Antigravity 로그인이 필요합니다/,
+    mention: /Antigravity 로그인이 필요합니다/,
+    note: '',
+  }),
+});
+
+/** 로그인이 필요하다는 오류에, PATH에 CLI가 없는 PC에서도 그대로 쓸 수 있는 로그인 명령을 붙인다 */
+export function cliLoginHelp(provider, message, command) {
+  const login = CLI_LOGIN[provider];
+  if (!command || !login?.mention.test(String(message || ''))) return '';
+  return manualLoginHelp(login, command);
+}
+
+function manualLoginHelp(login, command) {
+  return `${login.note} PowerShell에서 실행: & '${command.replace(/'/g, "''")}' ${login.args.join(' ')}`.trim();
+}
+
+/** npm으로 설치한 CLI는 실제 프로그램을 하위 프로세스로 띄우므로 함께 끝낸다 */
+function killTree(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform !== 'win32') {
+    try { child.kill(); } catch {}
+    return;
+  }
+  // PATH가 비정상인 PC에서도 찾도록 전체 경로로 부른다
+  const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+  execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, (err) => {
+    if (err) { try { child.kill(); } catch {} }
+  });
+}
+
+/** Antigravity는 실행기가 로그인을 확인하지 않으므로 먼저 묻는다. 로그인 상태 명령이 없는 구버전이거나 확인하지 못하면 null */
+async function antigravitySignedIn(command) {
+  try {
+    const launch = await resolveGoogleCli('antigravity', command);
+    const run = (args) => new Promise((resolve) => {
+      const child = execFile(launch.file, [...launch.args, ...args], { timeout: 20_000, windowsHide: true }, (err, stdout, stderr) => {
+        resolve({ code: err ? err.code : 0, text: `${stdout}${stderr}` });
+      });
+      child.stdin?.on('error', () => {});
+      child.stdin?.end();
+    });
+    const help = await run(['login', '--help']);
+    if (help.code !== 0 || !help.text.includes('--status')) return null;
+    const { code } = await run(['login', '--status']);
+    return code === 0 ? true : code === 1 ? false : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 선택한 AI 프로바이더의 CLI 실행 파일을 자동 탐색한다.
  * - 사용자 지정 경로(customCommand) → 환경 변수 → PATH → npm 전역 → 데스크톱 앱 내장 CLI(Codex 앱 MSIX, Claude 앱 등) → 에디터 확장 순
@@ -363,55 +475,47 @@ export function detectProviderCli(provider, { customCommand = '', env = process.
       return { found: true, command: envCmd, passExplicitArg: true, source: 'env', sourceLabel: '환경 변수 (HWPX_COWORK_CLAUDE_COMMAND)' };
     }
 
-    const inPath = findInDirs(pathDirs, names, { npmCheck: claudeNpmCheck });
-    if (inPath) {
-      return { found: true, command: inPath, passExplicitArg: false, source: 'path', sourceLabel: 'Claude Code (PATH)' };
+    const candidates = [];
+    const add = (command, source, sourceLabel) => {
+      if (command) candidates.push({ found: true, command, passExplicitArg: true, source, sourceLabel });
+    };
+
+    for (const dir of pathDirs) {
+      add(findInDirs([dir], names, { npmCheck: claudeNpmCheck }), 'path', 'Claude Code (PATH)');
+    }
+    if (home) add(findInDirs([path.join(home, '.local', 'bin')], [names[0]]), 'local-bin', 'Claude Code (~/.local/bin)');
+    add(findInDirs([npmDir], names, { npmCheck: claudeNpmCheck }), 'npm', 'Claude Code (npm 전역)');
+
+    // Claude Desktop 앱 내장 Claude Code CLI. 스토어(MSIX) 설치는 앱 전용 폴더에 저장될 수 있어 함께 찾는다
+    if (isWin) {
+      const desktopRoots = appData ? [path.join(appData, 'Claude', 'claude-code')] : [];
+      const packagesDir = localAppData ? path.join(localAppData, 'Packages') : '';
+      try {
+        for (const name of fs.readdirSync(packagesDir)) {
+          if (/^Claude_/i.test(name)) desktopRoots.push(path.join(packagesDir, name, 'LocalCache', 'Roaming', 'Claude', 'claude-code'));
+        }
+      } catch {}
+      for (const root of desktopRoots) add(findClaudeDesktopCli(root), 'desktop-app', 'Claude 앱 내장 CLI');
     }
 
-    const localBin = home ? path.join(home, '.local', 'bin', isWin ? 'claude.exe' : 'claude') : '';
-    if (isExistingFile(localBin)) {
-      return { found: true, command: localBin, passExplicitArg: false, source: 'local-bin', sourceLabel: 'Claude Code (~/.local/bin)' };
-    }
-
-    const inNpm = findInDirs([npmDir], names, { npmCheck: claudeNpmCheck });
-    if (inNpm) {
-      return { found: true, command: inNpm, passExplicitArg: true, source: 'npm', sourceLabel: 'Claude Code (npm 전역)' };
-    }
-
-    // Claude Desktop 앱 내장 Claude Code CLI (%APPDATA%\Claude\claude-code\<ver>\claude.exe)
-    if (isWin && appData) {
-      const desktopCli = findInSubdirs(
-        path.join(appData, 'Claude', 'claude-code'),
-        () => true,
-        [['claude.exe']]
-      );
-      if (desktopCli) {
-        return { found: true, command: desktopCli, passExplicitArg: true, source: 'desktop-app', sourceLabel: 'Claude 앱 내장 CLI' };
-      }
-    }
-
-    const extraDirs = [
+    add(findInDirs([
       localAppData ? path.join(localAppData, 'Programs', 'claude') : '',
       localAppData ? path.join(localAppData, 'claude') : '',
       home ? path.join(home, 'scoop', 'shims') : '',
-    ];
-    const inExtra = findInDirs(extraDirs, names, { npmCheck: claudeNpmCheck });
-    if (inExtra) {
-      return { found: true, command: inExtra, passExplicitArg: true, source: 'local-bin', sourceLabel: '로컬 설치 Claude Code' };
-    }
+    ], names, { npmCheck: claudeNpmCheck }), 'local-bin', '로컬 설치 Claude Code');
 
     if (isWin) {
       for (const extRoot of editorExtRoots) {
-        const extBin = findInSubdirs(
+        add(findInSubdirs(
           extRoot,
           (name) => /^anthropic\.claude-code-/i.test(name),
           [['resources', 'native-binary', 'claude.exe']]
-        );
-        if (extBin) {
-          return { found: true, command: extBin, passExplicitArg: true, source: 'editor-ext', sourceLabel: '에디터 확장 내장 Claude Code' };
-        }
+        ), 'editor-ext', '에디터 확장 내장 Claude Code');
       }
     }
+
+    // 구버전으로 확인된 CLI는 건너뛰고, 모두 구버전이면 첫 후보로 업데이트 안내를 보여 준다
+    if (candidates.length) return candidates.find((c) => !isClaudeCliOutdated(c.command)) || candidates[0];
 
     return {
       found: false,
@@ -463,6 +567,15 @@ export function detectProviderCli(provider, { customCommand = '', env = process.
   };
 }
 
+/** 구버전이라 실패한 자동 감지 Claude CLI를 제외하고, 시도할 다른 CLI가 있으면 true */
+function skipOutdatedClaudeCli(provider, detected, message) {
+  if (provider !== 'claude-code' || !detected.found || ['custom', 'env'].includes(detected.source)) return false;
+  if (!/Claude Code를 업데이트해 주세요/.test(String(message || ''))) return false;
+  markClaudeCliOutdated(detected.command);
+  const next = detectProviderCli(provider);
+  return next.found && !isClaudeCliOutdated(next.command);
+}
+
 function appendCliCommandArgs(args, provider, detected) {
   if (!detected?.command) return;
   if (!detected.passExplicitArg) return;
@@ -478,7 +591,8 @@ export class CodexWorkerManager {
     this.mcpUrl = mcpUrl;
     this.token = token;
     this.proc = null;
-    this.status = 'stopped'; // stopped | starting | running | error
+    this.loginProc = null;
+    this.status = 'stopped'; // stopped | starting | login | running | error
     this.lastError = null;
     this.provider = normalizeProvider(provider);
     this.model = String(model || '').trim();
@@ -533,6 +647,23 @@ export class CodexWorkerManager {
     if (cleanEffort) args.push('--effort', cleanEffort);
     appendCliCommandArgs(args, targetProvider, detected);
 
+    if (targetProvider === 'antigravity' && detected.found && await antigravitySignedIn(detected.command) === false) {
+      const failure = 'Antigravity 로그인이 필요합니다.';
+      const result = {
+        ok: false,
+        provider: targetProvider,
+        providerLabel: meta.label,
+        detectedCli: detected,
+        checkedAt: new Date().toISOString(),
+        stdout: '',
+        stderr: failure,
+        error: `${failure}\n${cliLoginHelp(targetProvider, failure, detected.command)}`,
+      };
+      this.lastCheck = result;
+      this._log(`[점검 실패] [${meta.shortLabel}] ${result.error}`, 'stderr');
+      return result;
+    }
+
     return new Promise((resolve) => {
       execFile(
         process.execPath,
@@ -546,6 +677,13 @@ export class CodexWorkerManager {
         (err, stdout, stderr) => {
           const out = String(stdout || '').trim();
           const errText = String(stderr || '').trim();
+          const failure = err ? (errText || out || err.message) : null;
+          if (skipOutdatedClaudeCli(targetProvider, detected, failure)) {
+            this._log(`${detected.sourceLabel}이(가) 구버전이라 다른 Claude Code로 다시 점검합니다.`);
+            resolve(this.check({ provider: targetProvider, model, effort, cliPath: customCmd }));
+            return;
+          }
+          const loginHelp = cliLoginHelp(targetProvider, failure, detected.command);
           const result = {
             ok: !err,
             provider: targetProvider,
@@ -554,7 +692,7 @@ export class CodexWorkerManager {
             checkedAt: new Date().toISOString(),
             stdout: out,
             stderr: errText,
-            error: err ? (errText || out || err.message) : null,
+            error: failure && loginHelp ? `${failure}\n${loginHelp}` : failure,
           };
           this.lastCheck = result;
           let summaryLine = `${meta.label} 연결 정상`;
@@ -577,12 +715,84 @@ export class CodexWorkerManager {
     });
   }
 
-  start({ provider = this.provider, model = this.model, effort = this.effort, cliPath } = {}) {
+  /** 공식 CLI의 브라우저 로그인을 열고, 끝나면 실행기를 다시 시작한다. 로그인 주소·코드는 읽거나 기록하지 않는다 */
+  async _login(detected) {
+    const login = CLI_LOGIN[this.provider];
+    const name = getProviderMeta(this.provider).shortLabel;
+    const attempt = {};
+    this.loginProc = attempt;
+    this.status = 'login';
+    this.lastError = null;
+    this._log(`${name} 로그인이 필요해 브라우저를 엽니다. 로그인을 마치면 자동으로 연결합니다.`);
+    let failure = '';
+    try {
+      const launch = await login.resolve(detected.command);
+      if (this.loginProc !== attempt) return;
+      failure = await new Promise((resolve) => {
+        // 입력을 닫으면 로그인 명령이 기다리지 않고 끝날 수 있어 파이프로 열어 둔다
+        const child = spawn(launch.file, [...launch.args, ...login.args], {
+          stdio: ['pipe', 'ignore', 'ignore'],
+          windowsHide: true,
+        });
+        attempt.kill = () => killTree(child);
+        child.stdin.on('error', () => {});
+        const timer = setTimeout(() => {
+          resolve(`${name} 로그인 시간이 지났습니다. ${name} 시작을 다시 눌러 주세요.`);
+          attempt.kill();
+        }, LOGIN_TIMEOUT_MS);
+        const finish = (message) => { clearTimeout(timer); resolve(message); };
+        child.on('error', () => finish(`${name} 로그인을 시작하지 못했습니다.`));
+        child.on('exit', (code) => finish(code === 0 ? '' : `${name} 로그인을 완료하지 못했습니다.`));
+      });
+    } catch {
+      failure = `${name} 로그인을 시작하지 못했습니다.`;
+    }
+    if (this.loginProc !== attempt) return; // 중지했거나 새로 시작함
+    this.loginProc = null;
+    if (!failure) {
+      this._log(`${name} 로그인을 마쳤습니다. 다시 연결합니다.`);
+      this.start();
+      return;
+    }
+    this.status = 'error';
+    this.lastError = `${failure}\n${manualLoginHelp(login, detected.command)}`;
+    this._log(this.lastError, 'stderr');
+  }
+
+  /** 로그인되어 있지 않으면 로그인으로 넘기거나 오류로 알리고, 아니면 실행기를 띄운다 */
+  async _startAntigravity(detected, login) {
+    const attempt = {};
+    this.loginProc = attempt;
+    const signedIn = await antigravitySignedIn(detected.command);
+    if (this.loginProc !== attempt) return; // 중지했거나 새로 시작함
+    this.loginProc = null;
+    if (signedIn !== false) {
+      this._spawnWorker(detected, login);
+      return;
+    }
+    if (login) {
+      this._login(detected);
+      return;
+    }
+    const message = 'Antigravity 로그인이 필요합니다.';
+    this.status = 'error';
+    this.lastError = `${message}\n${cliLoginHelp('antigravity', message, detected.command)}`;
+    this._log(this.lastError, 'stderr');
+  }
+
+  _cancelLogin() {
+    const attempt = this.loginProc;
+    this.loginProc = null;
+    attempt?.kill?.();
+  }
+
+  /** login: 로그인이 없으면 브라우저 로그인까지 이어서 진행한다(사용자가 직접 시작했을 때만) */
+  start({ provider = this.provider, model = this.model, effort = this.effort, cliPath, login = false } = {}) {
     if (this.proc && !this.proc.killed) {
       return this.info();
     }
+    this._cancelLogin();
     this.provider = normalizeProvider(provider);
-    const meta = getProviderMeta(this.provider);
     this.model = String(model || '').trim();
     this.effort = sanitizeEffort(this.provider, effort, { allowEmpty: true });
     if (cliPath !== undefined) this.cliPath = String(cliPath || '').trim();
@@ -592,6 +802,13 @@ export class CodexWorkerManager {
     const detected = detectProviderCli(this.provider, { customCommand: this.cliPath, forceRefresh: true });
     this.resolvedCli = detected;
 
+    if (this.provider === 'antigravity' && detected.found) this._startAntigravity(detected, login);
+    else this._spawnWorker(detected, login);
+    return this.info();
+  }
+
+  _spawnWorker(detected, login) {
+    const meta = getProviderMeta(this.provider);
     const args = [WORKER_SCRIPT, '--provider', this.provider, '--url', this.mcpUrl];
     if (this.model) args.push('--model', this.model);
     if (this.effort) args.push('--effort', this.effort);
@@ -626,8 +843,27 @@ export class CodexWorkerManager {
       }
     });
 
-    child.on('exit', (code, signal) => {
-      if (this.proc === child) this.proc = null;
+    child.on('close', (code, signal) => {
+      // 중지·재시작으로 이미 교체된 프로세스가 새 실행기의 상태를 덮어쓰지 않게 한다
+      if (this.proc !== child) {
+        console.log(`[ai] ${meta.label} 실행기 종료 (code=${code ?? 'null'}, signal=${signal ?? 'none'})`);
+        return;
+      }
+      this.proc = null;
+      if (code && skipOutdatedClaudeCli(this.provider, detected, this.lastError)) {
+        this._log(`${detected.sourceLabel}이(가) 구버전이라 다른 Claude Code로 다시 시작합니다.`);
+        this.start({ login });
+        return;
+      }
+      if (code && login && detected.found && CLI_LOGIN[this.provider].required.test(String(this.lastError || ''))) {
+        this._login(detected);
+        return;
+      }
+      const loginHelp = code ? cliLoginHelp(this.provider, this.lastError, detected.command) : '';
+      if (loginHelp) {
+        this.lastError = `${this.lastError}\n${loginHelp}`;
+        this._log(loginHelp, 'stderr');
+      }
       if (code && code !== 0) {
         this.status = 'error';
         this.lastError = this.lastError || `${meta.label} 실행기가 종료되었습니다 (code=${code})`;
@@ -645,11 +881,10 @@ export class CodexWorkerManager {
         this.status = 'running';
       }
     }, 1500).unref();
-
-    return this.info();
   }
 
   async stop() {
+    this._cancelLogin();
     const child = this.proc;
     const meta = getProviderMeta(this.provider);
     this.proc = null;

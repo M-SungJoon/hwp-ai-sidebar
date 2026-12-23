@@ -586,6 +586,13 @@ code {
   margin-bottom: 4px;
 }
 
+.provider-hint.is-error {
+  color: var(--danger-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .cli-detect-row {
   display: flex;
   align-items: center;

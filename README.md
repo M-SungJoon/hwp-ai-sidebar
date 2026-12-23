@@ -22,7 +22,7 @@ Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이�
    ```
    *(설치만 하고 바로 실행하지 않으려면 실행 전 `$env:HWP_SIDEBAR_NO_LAUNCH = "1"` 설정)*
 2. 설치 스크립트가 출력한 **AI CLI 점검 결과(`codex` / `claude` / `agy`)**를 확인합니다.
-   - 1개 이상 설치되어 있다면 로그인 상태를 확인하고, 미로그인 시 해당 로그인 명령(`codex login` / `claude auth login` / `agy`)을 안내합니다.
+   - 1개 이상 설치되어 있다면 로그인 상태를 확인하고, 미로그인 시 사이드바 설정에서 **시작**을 누르거나 해당 로그인 명령(`codex login` / `claude auth login` / `agy login`)을 실행하도록 안내합니다.
    - 모두 미설치라면 사용자가 보유한 구독(ChatGPT / Claude / Google)에 맞는 CLI 설치 및 로그인을 도와줍니다.
 3. 완료 후 한컴오피스 한글에서 문서를 열고, 시작 메뉴 또는 바탕화면의 **한글 AI 검토 사이드바**로 실행하도록 안내합니다.
 
@@ -37,10 +37,10 @@ Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이�
    - 불러오기에 쓴 임시 파일은 자동으로 지워집니다. 지난 검토 기록과 오래된 백업은 설정의 **저장 공간**에서 직접 정리합니다.
    - 검토를 요청하면 문서 본문과 선택한 참고 자료가 선택한 AI 서비스(OpenAI·Anthropic·Google)로 전송됩니다. 서비스마다 처음 한 번 안내합니다.
    - Claude·Gemini의 명령 실행은 기본으로 꺼져 있으며, 설정에서 허용할 수 있습니다.
-2. 사용할 **AI 앱 또는 CLI 중 하나 이상을 본인 계정으로 로그인**합니다 (별도 API 키 불필요, 사이드바에서 언제든 전환 가능):
+2. 사용할 **AI 앱 또는 CLI 중 하나 이상을 본인 계정으로 로그인**합니다 (별도 API 키 불필요, 사이드바에서 언제든 전환 가능). 로그인하지 않았다면 사이드바 설정에서 **시작**을 누를 때 브라우저 로그인이 열리고, 마치면 자동으로 연결됩니다. 직접 로그인하려면:
    - **Codex (ChatGPT 구독)**: Windows Codex 앱 로그인(내장 CLI 자동 감지) 또는 `codex login`
    - **Claude (Claude 구독)**: `claude auth login` (Claude 앱 내장 CLI 및 `~/.local/bin` 자동 감지)
-   - **Gemini (Antigravity)**: `agy` 실행 후 Google 계정 로그인
+   - **Gemini (Antigravity)**: `agy login`
 3. 한컴오피스 한글에서 검토할 문서(`.hwpx` 또는 `.hwp`)를 열고, 시작 메뉴 또는 바탕화면의 **한글 AI 검토 사이드바**를 실행합니다.
    - 켤 때 작업 표시줄에 창이 잠깐 나타났다가 사라집니다. 사이드바를 닫으면 프로그램도 함께 종료됩니다.
    - 포터블 ZIP은 압축을 풀기 전에 ZIP 파일의 **속성 → 차단 해제**를 먼저 누른 뒤 `start-sidebar.bat`으로 실행합니다. 그러지 않으면 Windows가 프로그램 스크립트를 막습니다.
