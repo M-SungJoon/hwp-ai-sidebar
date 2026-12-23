@@ -4,7 +4,7 @@ import { ROOT } from './app-paths.mjs';
 /**
  * 프로그램에 든 스크립트를 실행할 때 쓰는 powershell.exe 인자.
  * 실행 정책은 우회하지 않고 RemoteSigned 로 둔다(이 PC에 설치된 스크립트는 실행, 인터넷에서 받은 표시가 있으면 차단).
- * 창은 숨기지 않는다. 최소화해 둔 사이드바 콘솔을 함께 쓰므로 새 창이 뜨지 않는다.
+ * 사이드바에는 콘솔이 없으므로, 띄울 때 windowsHide 를 주지 않으면 빈 콘솔 창이 새로 뜬다.
  */
 export function scriptArgs(name, args = []) {
   return ['-NoProfile', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-File', path.join(ROOT, 'scripts', name), ...args];

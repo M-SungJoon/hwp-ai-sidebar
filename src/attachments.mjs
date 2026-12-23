@@ -28,7 +28,7 @@ export function pickLocalPath(initialDir = '') {
     if (initialDir && fs.existsSync(initialDir)) {
       args.push('-InitialDir', initialDir);
     }
-    const child = spawn('powershell.exe', scriptArgs('pick-path.ps1', args), { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('powershell.exe', scriptArgs('pick-path.ps1', args), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {

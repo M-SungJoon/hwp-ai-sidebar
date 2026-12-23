@@ -27,6 +27,6 @@ if not exist "node_modules" (
 )
 
 echo [START] Starting HWP AI Sidebar...
-"%NODE_EXE%" src\launcher.mjs
+"%NODE_EXE%" src\launcher.mjs --background
 if errorlevel 1 pause
 endlocal

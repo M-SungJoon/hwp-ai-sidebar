@@ -33,7 +33,7 @@ function startWorker() {
   }
 
   stderrTail = '';
-  const child = spawn('powershell.exe', scriptArgs('hwp-bridge-worker.ps1', ['--stdio']), { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('powershell.exe', scriptArgs('hwp-bridge-worker.ps1', ['--stdio']), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   workerProc = child;
 
   readyPromise = new Promise((resolve, reject) => {

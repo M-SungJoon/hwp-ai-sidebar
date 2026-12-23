@@ -220,6 +220,6 @@ if (-not $DryRun -and -not $NoLaunch) {
     $nodeExe = Join-Path $InstallDir "runtime\node\node.exe"
     if (Test-Path $nodeExe) {
         Write-Host "사이드바를 실행합니다..."
-        Start-Process -FilePath $nodeExe -ArgumentList "src\launcher.mjs" -WorkingDirectory $InstallDir -WindowStyle Minimized
+        Start-Process -FilePath $nodeExe -ArgumentList "src\launcher.mjs","--background" -WorkingDirectory $InstallDir -WindowStyle Minimized
     }
 }

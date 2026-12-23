@@ -7,10 +7,17 @@ import { describeStartupError, showDialog } from './startup-error.mjs';
 import { scriptArgs, isScriptBlocked, SCRIPT_BLOCKED_HELP } from './powershell.mjs';
 
 installFileLog(LOG_PATH);
-// 바로가기가 최소화해 여는 콘솔 창의 제목. 같은 창을 쓰는 PowerShell 이 시작할 때 바꾸므로 다시 적는다
-const setTitle = () => { process.title = '한글 AI 검토 사이드바 - 이 창을 닫으면 사이드바가 종료됩니다'; };
-setTitle();
-setInterval(setTitle, 3000).unref();
+
+// 바로가기로 켜면 콘솔 없이 자신을 다시 띄우고 끝난다. 띄우지 못하면 이 콘솔에서 그대로 실행한다
+if (process.argv.includes('--background')) {
+  const started = await new Promise((resolve) => {
+    const child = spawn(process.execPath, [process.argv[1]], { cwd: ROOT, detached: true, windowsHide: true, stdio: 'ignore' });
+    child.on('error', (err) => { console.warn(`콘솔 없이 시작하지 못했습니다: ${err.message}`); resolve(false); });
+    child.on('spawn', () => { child.unref(); resolve(true); });
+  });
+  if (started) process.exit(0);
+}
+process.title = '한글 AI 검토 사이드바 - 이 창을 닫으면 사이드바가 종료됩니다';
 
 const DOCK_PS1 = path.join(ROOT, 'scripts', 'hwp-dock.ps1');
 const DEFAULT_PORT = Number(process.env.SIDEBAR_PORT || 18787);
@@ -49,7 +56,7 @@ function openDockWindow(url, dockStatePath, { attachExisting = false } = {}) {
     '440',
   ];
   if (attachExisting) args.push('-AttachExisting');
-  return spawn('powershell.exe', scriptArgs('hwp-dock.ps1', args), { stdio: ['ignore', 'ignore', 'pipe'] });
+  return spawn('powershell.exe', scriptArgs('hwp-dock.ps1', args), { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
 }
 
 // 이미 실행 중이면 일반 브라우저 탭이 아니라 기존 도킹 사이드바 창을 활성화(없으면 앱 모드로 재실행)
@@ -103,6 +110,8 @@ process.on('uncaughtException', (err) => {
   fail(err, '예상하지 못한 오류로 사이드바를 종료합니다. 다시 실행해 주세요.\n한글 문서는 닫히지 않습니다.');
 });
 
+// 이 줄 없이 기록이 끊겼으면 밖에서 강제로 끝났거나 갑자기 죽은 것이다
+process.on('exit', (code) => console.log(`종료 (code=${code})`));
 console.log(`시작 v${APP_VERSION} (Node ${process.versions.node}, 데이터 ${DATA_DIR})`);
 try {
   if (Number(process.versions.node.split('.')[0]) < 22) {

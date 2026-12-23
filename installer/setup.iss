@@ -60,16 +60,16 @@ Type: files; Name: "{group}\한글 AI 검토 사이드바 (콘솔 실행).lnk"
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-; 서명된 node.exe 를 최소화한 창으로 직접 연다(중간 스크립트나 숨김 실행 없음)
-Name: "{group}\한글 AI 검토 사이드바"; Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs"; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"; Flags: runminimized
+; 서명된 node.exe 를 직접 연다(중간 스크립트 없음). 최소화한 창은 본체를 띄우고 바로 닫힌다
+Name: "{group}\한글 AI 검토 사이드바"; Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs --background"; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"; Flags: runminimized
 Name: "{group}\한글 AI 검토 사이드바 제거"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\한글 AI 검토 사이드바"; Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs"; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"; Flags: runminimized; Tasks: desktopicon
+Name: "{autodesktop}\한글 AI 검토 사이드바"; Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs --background"; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"; Flags: runminimized; Tasks: desktopicon
 
 [Run]
 ; Interactive installation launch checkbox
-Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs"; WorkingDir: "{app}"; Description: "한글 AI 검토 사이드바 지금 실행"; Flags: nowait postinstall skipifsilent runminimized
+Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs --background"; WorkingDir: "{app}"; Description: "한글 AI 검토 사이드바 지금 실행"; Flags: nowait postinstall skipifsilent runminimized
 ; Silent auto-update relaunch when /RELAUNCH flag is supplied by the in-app updater
-Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs"; WorkingDir: "{app}"; Flags: nowait runminimized; Check: HasRelaunchParam
+Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs --background"; WorkingDir: "{app}"; Flags: nowait runminimized; Check: HasRelaunchParam
 
 [Code]
 function HasRelaunchParam: Boolean;

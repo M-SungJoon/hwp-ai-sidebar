@@ -30,6 +30,7 @@ export function showDialog(text, { yesNo = false } = {}) {
   return new Promise((resolve) => {
     const child = spawn('powershell.exe', scriptArgs('show-message.ps1', yesNo ? ['-YesNo'] : []), {
       env: { ...process.env, HWP_DIALOG_TEXT: text, HWP_DIALOG_TITLE: TITLE },
+      windowsHide: true,
       stdio: 'ignore',
     });
     child.on('error', () => resolve(null));

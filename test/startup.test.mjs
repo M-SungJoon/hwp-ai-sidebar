@@ -62,6 +62,7 @@ test('포트를 다른 프로그램이 쓰면 기록을 남기고 끝나며, 띄
   const log = fs.readFileSync(path.join(dir, 'logs', 'sidebar.log'), 'utf-8');
   assert.match(log, /시작 v/);
   assert.match(log, /EADDRINUSE/);
+  assert.match(log, /종료 \(code=1\)/);
   assert.match(log, /설정 파일이 깨져/);
   assert.ok(fs.existsSync(path.join(dir, 'cowork-config.json.broken')));
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'cowork-config.json'), 'utf-8')).users[0].token);
@@ -69,7 +70,30 @@ test('포트를 다른 프로그램이 쓰면 기록을 남기고 끝나며, 띄
   assert.equal(left.trim(), '0');
 });
 
-test('배포되는 파일은 실행 정책을 우회하거나 스크립트를 숨겨 실행하지 않는다', () => {
+test('--background 로 켜면 바로 끝나고, 콘솔 없는 본체가 이어받아 기록을 남긴다', async (t) => {
+  const dir = tempDir(t);
+  const blocker = net.createServer((s) => s.destroy());
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  t.after(() => blocker.close());
+  const child = spawn(process.execPath, [path.join(ROOT, 'src', 'launcher.mjs'), '--background'], {
+    env: { ...process.env, SIDEBAR_PORT: String(blocker.address().port), HWP_SIDEBAR_DATA_DIR: dir, HWP_SIDEBAR_NO_DIALOG: '1', HWP_SIDEBAR_DISABLE_UPDATE_CHECK: '1' },
+    stdio: 'ignore',
+  });
+  assert.equal(await new Promise((r) => child.on('exit', r)), 0);
+  const log = () => { try { return fs.readFileSync(path.join(dir, 'logs', 'sidebar.log'), 'utf-8'); } catch { return ''; } };
+  for (let i = 0; i < 100 && !/EADDRINUSE/.test(log()); i++) await new Promise((r) => setTimeout(r, 200));
+  assert.match(log(), /EADDRINUSE/);
+  await new Promise((r) => setTimeout(r, 1500)); // 본체가 끝난 뒤 임시 폴더를 지운다
+});
+
+test('PowerShell 스크립트를 띄우는 곳은 모두 빈 콘솔 창을 막는다', () => {
+  for (const f of fs.readdirSync(path.join(ROOT, 'src'))) {
+    const calls = fs.readFileSync(path.join(ROOT, 'src', f), 'utf-8').split("spawn('powershell.exe'").slice(1);
+    for (const c of calls) assert.match(c.slice(0, 300), /windowsHide: true/, f);
+  }
+});
+
+test('배포되는 파일은 실행 정책을 우회하거나 스크립트 호스트로 숨겨 실행하지 않는다', () => {
   const files = ['src', 'scripts', 'installer'].flatMap((d) => fs.readdirSync(path.join(ROOT, d)).map((f) => path.join(d, f)));
   assert.deepEqual(files.filter((f) => /\.(vbs|js|wsf|hta)$/i.test(f)), []);
   for (const f of files.filter((f) => !f.endsWith('build-release.ps1'))) {
