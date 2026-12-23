@@ -30,6 +30,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
+SetupIconFile=..\ui\app-icon.ico
+UninstallDisplayIcon={app}\ui\app-icon.ico
 UninstallDisplayName=한글 AI 검토 사이드바
 ChangesEnvironment=no
 
@@ -55,10 +57,10 @@ Type: filesandordirs; Name: "{app}\runtime"
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\한글 AI 검토 사이드바"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\scripts\launch-sidebar.vbs"""; WorkingDir: "{app}"; IconFilename: "{sys}\shell32.dll"; IconIndex: 70
-Name: "{group}\한글 AI 검토 사이드바 (콘솔 실행)"; Filename: "{app}\start-sidebar.bat"; WorkingDir: "{app}"
+Name: "{group}\한글 AI 검토 사이드바"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\scripts\launch-sidebar.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"
+Name: "{group}\한글 AI 검토 사이드바 (콘솔 실행)"; Filename: "{app}\start-sidebar.bat"; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"
 Name: "{group}\한글 AI 검토 사이드바 제거"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\한글 AI 검토 사이드바"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\scripts\launch-sidebar.vbs"""; WorkingDir: "{app}"; IconFilename: "{sys}\shell32.dll"; IconIndex: 70; Tasks: desktopicon
+Name: "{autodesktop}\한글 AI 검토 사이드바"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\scripts\launch-sidebar.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"; Tasks: desktopicon
 
 [Run]
 ; Interactive installation launch checkbox
