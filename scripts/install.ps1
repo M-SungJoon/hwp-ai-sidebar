@@ -217,9 +217,9 @@ if ($foundClis.Count -eq 0) {
 }
 
 if (-not $DryRun -and -not $NoLaunch) {
-    $launcherVbs = Join-Path $InstallDir "scripts\launch-sidebar.vbs"
-    if (Test-Path $launcherVbs) {
+    $nodeExe = Join-Path $InstallDir "runtime\node\node.exe"
+    if (Test-Path $nodeExe) {
         Write-Host "사이드바를 실행합니다..."
-        Start-Process -FilePath "wscript.exe" -ArgumentList @("//nologo", "`"$launcherVbs`"") -WorkingDirectory $InstallDir
+        Start-Process -FilePath $nodeExe -ArgumentList "src\launcher.mjs" -WorkingDirectory $InstallDir -WindowStyle Minimized
     }
 }

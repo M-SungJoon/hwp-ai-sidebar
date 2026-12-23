@@ -1394,11 +1394,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       return res.status(400).json({ ok: false, error: '열 수 있는 GitHub 릴리스 주소가 없습니다.' });
     }
     try {
-      const child = spawn('cmd.exe', ['/c', 'start', '', url], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
+      const child = spawn('explorer.exe', [url], { detached: true, stdio: 'ignore' });
       child.unref();
       res.json({ ok: true, url });
     } catch (e) {

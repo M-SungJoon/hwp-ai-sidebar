@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { scriptArgs } from './powershell.mjs';
 
 const TITLE = '한글 AI 검토 사이드바';
 
@@ -23,20 +24,15 @@ export function describeStartupError(err, { port = 18787, dataDir = '' } = {}) {
   return `시작하는 중 오류가 발생했습니다.\n\n${message.split('\n')[0].slice(0, 200)}`;
 }
 
-/** 콘솔 창 없이 켜도 보이도록 Windows 메시지 상자를 띄운다. yesNo 면 [예]를 눌렀을 때 true */
+/** Windows 메시지 상자를 띄운다. [예]를 누르면 true, 그 밖에는 false, 상자를 띄우지 못했으면 null */
 export function showDialog(text, { yesNo = false } = {}) {
   if (process.env.HWP_SIDEBAR_NO_DIALOG === '1') return Promise.resolve(false);
-  const script = 'Add-Type -AssemblyName System.Windows.Forms;'
-    + '$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};'
-    + `$r=[System.Windows.Forms.MessageBox]::Show($o,$env:HWP_DIALOG_TEXT,$env:HWP_DIALOG_TITLE,'${yesNo ? 'YesNo' : 'OK'}','${yesNo ? 'Question' : 'Error'}');`
-    + "if($r -eq 'Yes'){exit 10}";
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+    const child = spawn('powershell.exe', scriptArgs('show-message.ps1', yesNo ? ['-YesNo'] : []), {
       env: { ...process.env, HWP_DIALOG_TEXT: text, HWP_DIALOG_TITLE: TITLE },
       stdio: 'ignore',
-      windowsHide: true,
     });
-    child.on('error', () => resolve(false));
-    child.on('exit', (code) => resolve(code === 10));
+    child.on('error', () => resolve(null));
+    child.on('exit', (code) => resolve(code === 10 ? true : code === 11 ? false : null));
   });
 }

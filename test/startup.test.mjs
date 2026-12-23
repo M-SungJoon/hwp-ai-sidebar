@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createFileLog, redact } from '../src/logger.mjs';
 import { describeStartupError } from '../src/startup-error.mjs';
+import { isScriptBlocked, scriptArgs } from '../src/powershell.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -66,4 +67,27 @@ test('포트를 다른 프로그램이 쓰면 기록을 남기고 끝나며, 띄
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'cowork-config.json'), 'utf-8')).users[0].token);
   const left = execFileSync('powershell.exe', ['-NoProfile', '-Command', `@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${child.pid}').Count`], { encoding: 'utf-8' });
   assert.equal(left.trim(), '0');
+});
+
+test('배포되는 파일은 실행 정책을 우회하거나 스크립트를 숨겨 실행하지 않는다', () => {
+  const files = ['src', 'scripts', 'installer'].flatMap((d) => fs.readdirSync(path.join(ROOT, d)).map((f) => path.join(d, f)));
+  assert.deepEqual(files.filter((f) => /\.(vbs|js|wsf|hta)$/i.test(f)), []);
+  for (const f of files.filter((f) => !f.endsWith('build-release.ps1'))) {
+    const text = fs.readFileSync(path.join(ROOT, f), 'utf-8');
+    assert.doesNotMatch(text, /\bBypass\b|wscript|cscript|mshta|EncodedCommand|WindowStyle Hidden|SW_HIDE|runhidden|VERYSILENT', '\/SUPPRESS/i, f);
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'installer', 'setup.iss'), 'utf-8'), /powershell/i);
+});
+
+test('인터넷에서 받은 표시가 남은 스크립트가 막히면 알아본다', (t) => {
+  const file = path.join(tempDir(t), 'a.ps1');
+  fs.writeFileSync(file, 'exit 0');
+  const args = scriptArgs('x.ps1');
+  args[args.indexOf('-File') + 1] = file;
+  const run = () => spawnSync('powershell.exe', args, { encoding: 'utf-8' });
+  assert.equal(run().status, 0);
+  fs.writeFileSync(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n');
+  const blocked = run();
+  assert.notEqual(blocked.status, 0);
+  assert.ok(isScriptBlocked(blocked.stderr), blocked.stderr);
 });

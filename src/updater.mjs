@@ -396,13 +396,12 @@ export class UpdateManager {
         this.state.progress = { downloadedBytes, totalBytes: totalBytes || downloadedBytes, percent: 100 };
 
         const installerArgs = this.isInstalled
-          ? ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', '/RELAUNCH']
+          ? ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', '/RELAUNCH']
           : [];
 
         const child = spawn(targetPath, installerArgs, {
           detached: true,
           stdio: 'ignore',
-          windowsHide: this.isInstalled,
         });
         child.unref();
 

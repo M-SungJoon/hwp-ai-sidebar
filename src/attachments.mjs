@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ROOT } from './app-paths.mjs';
+import { scriptArgs, isScriptBlocked, SCRIPT_BLOCKED_HELP } from './powershell.mjs';
 
 export const ATTACH_EXT_SET = new Set([
   '.hwp', '.hwpx',
@@ -23,14 +24,11 @@ export function pickLocalPath(initialDir = '') {
     if (!fs.existsSync(PICK_PATH_PS1)) {
       return reject(new Error('scripts/pick-path.ps1 파일이 없습니다.'));
     }
-    const args = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', PICK_PATH_PS1];
+    const args = [];
     if (initialDir && fs.existsSync(initialDir)) {
       args.push('-InitialDir', initialDir);
     }
-    const child = spawn('powershell.exe', args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    const child = spawn('powershell.exe', scriptArgs('pick-path.ps1', args), { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -54,7 +52,7 @@ export function pickLocalPath(initialDir = '') {
           return resolve(parsed);
         } catch {}
       }
-      reject(new Error(stderr.trim() || `탐색기 종료 오류 (code=${code ?? 'null'})`));
+      reject(new Error((isScriptBlocked(stderr) ? SCRIPT_BLOCKED_HELP : stderr.trim()) || `탐색기 종료 오류 (code=${code ?? 'null'})`));
     });
   });
 }

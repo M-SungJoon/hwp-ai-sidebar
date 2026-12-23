@@ -52,21 +52,24 @@ Type: filesandordirs; Name: "{app}\scripts"
 Type: filesandordirs; Name: "{app}\vendor"
 Type: filesandordirs; Name: "{app}\node_modules"
 Type: filesandordirs; Name: "{app}\runtime"
+; 0.1.5 까지 있던 콘솔 실행용 파일과 바로가기
+Type: files; Name: "{app}\start-sidebar.bat"
+Type: files; Name: "{group}\한글 AI 검토 사이드바 (콘솔 실행).lnk"
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\한글 AI 검토 사이드바"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\scripts\launch-sidebar.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"
-Name: "{group}\한글 AI 검토 사이드바 (콘솔 실행)"; Filename: "{app}\start-sidebar.bat"; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"
+; 서명된 node.exe 를 최소화한 창으로 직접 연다(중간 스크립트나 숨김 실행 없음)
+Name: "{group}\한글 AI 검토 사이드바"; Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs"; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"; Flags: runminimized
 Name: "{group}\한글 AI 검토 사이드바 제거"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\한글 AI 검토 사이드바"; Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\scripts\launch-sidebar.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"; Tasks: desktopicon
+Name: "{autodesktop}\한글 AI 검토 사이드바"; Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs"; WorkingDir: "{app}"; IconFilename: "{app}\ui\app-icon.ico"; Flags: runminimized; Tasks: desktopicon
 
 [Run]
 ; Interactive installation launch checkbox
-Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\scripts\launch-sidebar.vbs"""; WorkingDir: "{app}"; Description: "한글 AI 검토 사이드바 지금 실행"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs"; WorkingDir: "{app}"; Description: "한글 AI 검토 사이드바 지금 실행"; Flags: nowait postinstall skipifsilent runminimized
 ; Silent auto-update relaunch when /RELAUNCH flag is supplied by the in-app updater
-Filename: "{sys}\wscript.exe"; Parameters: "//nologo ""{app}\scripts\launch-sidebar.vbs"""; WorkingDir: "{app}"; Flags: nowait runhidden; Check: HasRelaunchParam
+Filename: "{app}\runtime\node\node.exe"; Parameters: "src\launcher.mjs"; WorkingDir: "{app}"; Flags: nowait runminimized; Check: HasRelaunchParam
 
 [Code]
 function HasRelaunchParam: Boolean;
@@ -84,30 +87,38 @@ begin
   end;
 end;
 
-procedure StopRunningSidebar(const AppDir: string);
+function SidebarRequest(const Method, Path: string): Boolean;
 var
-  ResultCode: Integer;
-  EscapedDir: string;
-  PsCmd: string;
+  Http: Variant;
 begin
-  EscapedDir := AppDir;
-  StringChangeEx(EscapedDir, '''', '''''', True);
-  PsCmd :=
-    '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "' +
-    'try { Invoke-RestMethod -Method Post -Uri ''http://127.0.0.1:18787/api/sidebar/shutdown'' -TimeoutSec 2 | Out-Null; Start-Sleep -Milliseconds 1200 } catch {}; ' +
-    '$target = ''' + EscapedDir + '''; ' +
-    'if ($target) { ' +
-      'Get-CimInstance Win32_Process | Where-Object { ' +
-        '($_.Name -eq ''node.exe'' -or $_.Name -eq ''powershell.exe'') -and ' +
-        '$_.CommandLine -and $_.CommandLine.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 ' +
-      '} | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {} } ' +
-    '}"';
-  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(400);
+  Result := False;
+  try
+    Http := CreateOleObject('WinHttp.WinHttpRequest.5.1');
+    Http.SetTimeouts(1000, 1000, 2000, 2000);
+    Http.Open(Method, 'http://127.0.0.1:18787/api/sidebar/' + Path, False);
+    Http.Send('');
+    Result := Http.Status = 200;
+  except
+  end;
+end;
+
+{ 켜져 있는 사이드바에 종료를 요청하고 끝날 때까지 기다린다.
+  응답이 없어 남은 프로그램은 설치 관리자(CloseApplications)가 사용 중인 파일을 확인해 닫는다. }
+procedure StopRunningSidebar;
+var
+  I: Integer;
+begin
+  if not SidebarRequest('POST', 'shutdown') then Exit;
+  for I := 1 to 20 do
+  begin
+    Sleep(500);
+    if not SidebarRequest('GET', 'health') then Break;
+  end;
+  Sleep(1500);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  StopRunningSidebar(ExpandConstant('{app}'));
+  StopRunningSidebar;
 end;

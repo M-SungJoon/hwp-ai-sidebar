@@ -78,8 +78,8 @@ Copy-SafeTree -Source (Join-Path $Root "ui") -Destination (Join-Path $StagePorta
 Copy-SafeTree -Source (Join-Path $Root "scripts") -Destination (Join-Path $StagePortable "scripts") -ExcludeDirs @("cache")
 Copy-SafeTree -Source (Join-Path $Root "vendor\hwpxcowork") -Destination (Join-Path $StagePortable "vendor\hwpxcowork") -ExcludeDirs @("logs", "node_modules")
 
-# Remove dev/build-only scripts from staged package
-foreach ($devOnly in @("scripts\build-release.ps1", "scripts\install.ps1", "scripts\smoke-test.mjs")) {
+# Remove dev/build-only scripts and the upstream web installer script (unused by the sidebar) from staged package
+foreach ($devOnly in @("scripts\build-release.ps1", "scripts\install.ps1", "scripts\smoke-test.mjs", "vendor\hwpxcowork\server\windows-setup.ps1")) {
     $p = Join-Path $StagePortable $devOnly
     if (Test-Path $p) { Remove-Item -Path $p -Force }
 }
@@ -182,6 +182,8 @@ if (-not $SkipPortableZip) {
 if (-not $SkipInstaller) {
     Write-Host "[5/5] Inno Setup 설치파일(Setup.exe) 빌드 중..."
     Copy-SafeTree -Source $StagePortable -Destination $StageInstaller
+    # The installed shortcuts start node.exe directly; the batch file is for the portable ZIP only
+    Remove-Item -Path (Join-Path $StageInstaller "start-sidebar.bat") -Force
     [System.IO.File]::WriteAllText((Join-Path $StageInstaller ".installed"), "installed=$Version`n", $utf8NoBom)
 
     $isccCandidates = @(

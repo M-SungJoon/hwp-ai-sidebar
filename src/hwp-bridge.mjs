@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { scriptArgs, isScriptBlocked, SCRIPT_BLOCKED_HELP } from './powershell.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WORKER_PS1 = path.join(ROOT, 'scripts', 'hwp-bridge-worker.ps1');
@@ -32,14 +33,7 @@ function startWorker() {
   }
 
   stderrTail = '';
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', WORKER_PS1, '--stdio'],
-    {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    }
-  );
+  const child = spawn('powershell.exe', scriptArgs('hwp-bridge-worker.ps1', ['--stdio']), { stdio: ['pipe', 'pipe', 'pipe'] });
   workerProc = child;
 
   readyPromise = new Promise((resolve, reject) => {
@@ -109,7 +103,7 @@ function startWorker() {
         workerProc = null;
         readyPromise = null;
       }
-      const detail = stderrTail.trim();
+      const detail = isScriptBlocked(stderrTail) ? SCRIPT_BLOCKED_HELP : stderrTail.trim();
       const err = new Error(`한글 브리지 워커가 종료되었습니다 (code=${code ?? 'null'})${detail ? `: ${detail}` : ''}`);
       err.code = 'HWP_WORKER_EXIT';
       if (unexpected) console.error(`[hwp-bridge] ${err.message}`);

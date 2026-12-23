@@ -42,6 +42,8 @@ Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이�
    - **Claude (Claude 구독)**: `claude auth login` (Claude 앱 내장 CLI 및 `~/.local/bin` 자동 감지)
    - **Gemini (Antigravity)**: `agy` 실행 후 Google 계정 로그인
 3. 한컴오피스 한글에서 검토할 문서(`.hwpx` 또는 `.hwp`)를 열고, 시작 메뉴 또는 바탕화면의 **한글 AI 검토 사이드바**를 실행합니다.
+   - 작업 표시줄에 최소화된 창이 하나 함께 열립니다. 사이드바를 움직이는 창이므로 쓰는 동안 닫지 마세요. 사이드바를 닫으면 같이 닫힙니다.
+   - 포터블 ZIP은 압축을 풀기 전에 ZIP 파일의 **속성 → 차단 해제**를 먼저 누른 뒤 `start-sidebar.bat`으로 실행합니다. 그러지 않으면 Windows가 프로그램 스크립트를 막습니다.
 4. *(선택, 권장)* 매번 뜨는 한글 파일접근 보안 팝업을 끄려면 한컴디벨로퍼의 `FilePathCheckerModuleExample.dll`을 사이드바 우측 상단 **`⚙ 설정 → 한글 파일접근 보안 모듈`**에서 한 번 등록하세요.
 
 ---
@@ -49,7 +51,7 @@ Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이�
 ## 자동 업데이트
 
 - 사이드바가 시작되면 GitHub Releases의 최신 버전을 자동으로 확인합니다.
-- 새 버전이 있으면 상단에 **업데이트 알림 배너**가 표시되며, **`[지금 업데이트]`** 를 누르면 설치 파일을 내려받아 설정과 백업을 유지한 채 덮어쓰기 설치 후 자동 재실행됩니다.
+- 새 버전이 있으면 상단에 **업데이트 알림 배너**가 표시되며, **`[지금 업데이트]`** 를 누르면 설치 파일을 내려받아 설치 진행 창을 보여 주며 설정과 백업을 유지한 채 덮어쓰기 설치 후 자동 재실행됩니다.
 - **`⚙ 설정 → 프로그램 정보 · 업데이트`**에서 언제든 수동 확인, 릴리스 페이지 열기, 백업 폴더 열기가 가능합니다.
 
 ---
@@ -94,9 +96,17 @@ Antigravity, Claude Code, Codex CLI 등 터미널 실행이 가능한 AI 에이�
 - **`scripts/hwp-dock.ps1`** (`src/launcher.mjs`): Microsoft Edge(또는 Chrome) 앱 창으로 사이드바를 띄우고 활성 한글 창 옆에 자동 도킹합니다.
 - **`src/gateway.mjs`**: `hwpx-cowork` 코어 서버 + AI 실행기 워커 + 한글 COM 브리지 + 업데이트 관리자를 묶는 로컬 게이트웨이(`127.0.0.1:18787`).
   - `src/core-server.mjs`(코어 실행·설정), `src/settings.mjs`(설정 파일), `src/locate-plan.mjs`(한글 위치 계산), `src/review-prompt.mjs`(검토 지시문), `src/attachments.mjs`(참고 자료 폴더), `src/hwp-sync.mjs`(한글 반영 순서), `src/storage.mjs`(저장 공간)로 나뉩니다.
+- **`src/powershell.mjs`**: 위 스크립트를 실행하는 공통 방식(`RemoteSigned`, 창 숨김 없음).
 - **`src/launcher.mjs`**: 시작·종료와 오류 안내. 기록은 `data/logs/sidebar.log`에 남고(`src/logger.mjs`), 설정의 **로그 폴더 열기**로 볼 수 있습니다.
 - **`src/updater.mjs` / `src/app-paths.mjs`**: 앱·데이터 경로 분리 및 GitHub Releases 자동 업데이트 확인·무결성 검증·설치 트리거.
 - **`ui/`**: 한글 사이드바 폭(440px)에 맞춘 AI 요청·질문 답변·제안 Diff 검토·선택 반영 UI.
+
+---
+
+## 회사 보안 프로그램에서 차단될 때
+
+- 설치 파일에는 아직 코드 서명이 없어 백신이나 EDR이 의심 파일로 볼 수 있습니다. 보안 프로그램을 끄지 말고, 보안 담당자에게 릴리스의 `SHA256SUMS.txt` 값과 설치 경로를 알려 확인을 요청하세요.
+- 담당자가 볼 수 있는 동작: 바로가기는 서명된 `runtime\node\node.exe`로 `src\launcher.mjs`를 직접 실행합니다. 한글 연결과 창 도킹은 `scripts\*.ps1`을 `RemoteSigned` 정책으로 실행하며, 로컬 주소 `127.0.0.1:18787`에서만 요청을 받습니다.
 
 ---
 

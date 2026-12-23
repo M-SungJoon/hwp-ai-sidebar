@@ -69,6 +69,9 @@ namespace HwpAiSidebar
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
@@ -98,6 +101,7 @@ namespace HwpAiSidebar
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_SHOWWINDOW = 0x0040;
+        private const uint WM_CLOSE = 0x0010;
         private const int SW_MAXIMIZE = 3;
         private const int SW_MINIMIZE = 6;
         private const int SW_RESTORE = 9;
@@ -170,6 +174,8 @@ namespace HwpAiSidebar
                 Console.Error.WriteLine("\uC0AC\uC774\uB4DC\uBC14 \uCC3D\uC744 \uCC3E\uC9C0 \uBABB\uD574 \uB3C4\uD0B9\uC744 \uC0DD\uB7B5\uD569\uB2C8\uB2E4.");
                 return 3;
             }
+
+            CloseStaleSidebarWindows(sidebarHwnd, exactTitle, expectedProcName, existingHwnds);
 
             var json = new JavaScriptSerializer();
             DateTime lastStateRead = DateTime.MinValue;
@@ -470,6 +476,20 @@ namespace HwpAiSidebar
             GetWindowText(hWnd, sb, sb.Capacity);
             string title = (sb.ToString() ?? "").Trim();
             return string.Equals(title, exactTitle, StringComparison.Ordinal);
+        }
+
+        // 업데이트나 비정상 종료 뒤에 남은 이전 사이드바 창을 닫는다.
+        // 같은 프로필(=같은 브라우저 프로세스)의 창만 닫아, 다른 데이터 폴더로 띄운 사이드바는 건드리지 않는다
+        private static void CloseStaleSidebarWindows(IntPtr current, string exactTitle, string expectedProcName, HashSet<IntPtr> existingHwnds)
+        {
+            uint currentPid;
+            GetWindowThreadProcessId(current, out currentPid);
+            foreach (var hWnd in existingHwnds)
+            {
+                uint pid;
+                if (hWnd != current && IsSidebarBrowserWindow(hWnd, exactTitle, expectedProcName, null, out pid) && pid == currentPid)
+                    PostMessage(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            }
         }
 
         private static IntPtr FindSidebarWindow(string exactTitle, string expectedProcName, uint preferredPid, HashSet<IntPtr> excludedHwnds)
