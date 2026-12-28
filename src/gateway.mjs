@@ -1023,9 +1023,10 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     const allProposals = await coreFetch(`/api/docs/${id}/proposals`);
     const byPid = new Map((Array.isArray(allProposals) ? allProposals : []).map((p) => [Number(p.pid), p]));
     const targets = pids.filter((pid) => byPid.has(pid) && (!statusOf || statusOf.includes(byPid.get(pid).status)));
-    let processed = 0;
+    let done = [];
     let failed = [];
-    if (!targets.length) return res.json({ ok: true, action, requested: pids.length, processed, failed });
+    const reply = () => res.json({ ok: true, action, requested: pids.length, processed: done.length, done, failed });
+    if (!targets.length) return reply();
 
     const post = (apiPath, body = {}) => coreFetch(`/api/docs/${id}/${apiPath}`, {
       method: 'POST',
@@ -1034,7 +1035,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     });
     try {
       const out = await post('proposal-batch', { action, pids: targets, reopen });
-      processed = out.done.length;
+      done = out.done;
       failed = out.failed;
     } catch (batchErr) {
       // 연결 오류·시간 초과는 이미 저장됐을 수 있으므로 다시 보내지 않는다. 코어가 거절한 묶음은 전부 취소된 상태라 한 건씩 처리한다
@@ -1047,14 +1048,14 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
         try {
           await post(`proposals/${pid}/${action}`);
           if (reopen) await post(`proposals/${pid}/reopen`).catch(() => {});
-          processed++;
+          done.push(pid);
         } catch (e) {
           failed.push({ pid, error: e.message });
         }
       }
     }
 
-    res.json({ ok: true, action, requested: pids.length, processed, failed });
+    reply();
   }));
 
   // 사용자 표기·문법 예외 규칙 조회 / 등록 / 삭제

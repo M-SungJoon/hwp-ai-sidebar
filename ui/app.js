@@ -176,6 +176,7 @@ const state = {
   groupDuplicates: true,
   expandedGroups: new Set(),
   selectedPids: new Set(),
+  proposalFailures: new Map(), // pid → { action, reason, status, editedAt }
   groupLocateCursor: new Map(),
   proposalQuery: '',
   categoryFilters: new Set(),
@@ -1993,6 +1994,61 @@ function buildGroupedPendingEntries(list) {
   return { entries: resolved, dupGroupCount, dupItemCount };
 }
 
+const TAB_STATUSES = { pending: ['pending'], applied: ['applied'], rejected: ['rejected', 'undone'] };
+
+/** 현재 탭에서 유형 필터와 검색을 통과해 실제로 보이는 제안과, 가려진 건수 */
+function getVisibleProposals() {
+  const statuses = TAB_STATUSES[state.filter] || [];
+  const inTab = (state.proposals || []).filter((p) => statuses.includes(p.status));
+  const query = String(state.proposalQuery || '').trim();
+  const visible = inTab.filter((p) => matchesProposalCategory(p) && matchesProposalQuery(p, query));
+  return { pids: visible.map((p) => Number(p.pid)), hiddenCount: inTab.length - visible.length };
+}
+
+/** 선택한 제안을 지금 보이는 것과 필터·검색에 가려진 것으로 나눈다 */
+function splitSelection() {
+  const shown = new Set(getVisibleProposals().pids);
+  const all = [...state.selectedPids];
+  return { all, visible: all.filter((pid) => shown.has(pid)), hiddenCount: all.filter((pid) => !shown.has(pid)).length };
+}
+
+/** 일괄 버튼은 항상 지금 보이는 제안만 가리킨다. 선택이 있으면 같은 자리에 선택 작업을 보여 준다 */
+function renderBulkActions() {
+  const mismatch = isDocumentMismatched();
+  const { pids, hiddenCount } = getVisibleProposals();
+  const scope = hiddenCount ? `보이는 ${pids.length}건` : '모두';
+  const selCount = state.selectedPids.size;
+  const showSel = state.filter === 'pending' && selCount > 0;
+
+  $('bulkActions').classList.toggle('hidden', state.filter !== 'pending' || !pids.length || showSel);
+  $('applyAllBtn').textContent = `${scope} 반영`;
+  $('applyAllBtn').disabled = state.busy || mismatch;
+  $('rejectAllBtn').textContent = `${scope} 거절`;
+  $('rejectAllBtn').disabled = state.busy;
+
+  const isApplied = state.filter === 'applied';
+  $('revertBulkActions').classList.toggle('hidden', !(isApplied || state.filter === 'rejected') || !pids.length);
+  $('revertAllBtn').textContent = `${scope} ${isApplied ? '되돌리기' : '다시 열기'}`;
+  $('revertAllBtn').disabled = state.busy || (isApplied && mismatch);
+
+  $('selectionActionBar').classList.toggle('hidden', !showSel);
+  $('selectionInlineMeta').classList.toggle('hidden', !showSel);
+  $('proposalCountInfo').classList.toggle('hidden', showSel);
+  if (showSel) {
+    const hiddenSel = splitSelection().hiddenCount;
+    $('applySelectedBtn').textContent = `선택 ${selCount}건 반영`;
+    $('applySelectedBtn').disabled = state.busy || mismatch;
+    $('rejectSelectedBtn').disabled = state.busy;
+    $('selectionActionCount').textContent = hiddenSel ? `${selCount}건 선택 · ${hiddenSel}건 가려짐` : `${selCount}건 선택`;
+    $('clearSelectedPidsBtn').disabled = state.busy;
+  }
+}
+
+/** 목록 범위가 바뀌면 이전 범위로 띄운 일괄 작업 확인은 닫는다 */
+function dismissBulkConfirm() {
+  if (pendingConfirm?.targetElId === 'bulkConfirmBar') hideAllInlineConfirms();
+}
+
 function updateProposalCounts() {
   const proposals = state.proposals || [];
   const memos = state.memos || [];
@@ -2011,38 +2067,14 @@ function updateProposalCounts() {
   $('cntRejected').textContent = rejected.length;
   $('cntMemos').textContent = memos.length;
 
+  // 상태나 내용이 바뀐 제안의 지난 실패 표시는 지운다
+  for (const [pid, f] of [...state.proposalFailures]) {
+    const p = proposals.find((x) => Number(x.pid) === pid);
+    if (!p || p.status !== f.status || (p.editedAt || '') !== f.editedAt) state.proposalFailures.delete(pid);
+  }
+
   const mismatch = isDocumentMismatched();
-  const selCount = state.selectedPids.size;
-  const showSel = state.filter === 'pending' && selCount > 0;
-
-  // 선택 항목이 있을 때는 상단 [모두 반영/거절]과 동일한 위치에 [선택 N건 반영/선택 거절] 표시
-  const bulk = $('bulkActions');
-  bulk.classList.toggle('hidden', state.filter !== 'pending' || pending.length === 0 || showSel);
-  $('applyAllBtn').disabled = state.busy || mismatch;
-  $('rejectAllBtn').disabled = state.busy;
-
-  const selBar = $('selectionActionBar');
-  if (selBar) {
-    selBar.classList.toggle('hidden', !showSel);
-    if (showSel) {
-      $('applySelectedBtn').textContent = `선택 ${selCount}건 반영`;
-      $('applySelectedBtn').disabled = state.busy || mismatch;
-      $('rejectSelectedBtn').disabled = state.busy;
-    }
-  }
-
-  const selInlineMeta = $('selectionInlineMeta');
-  if (selInlineMeta) {
-    selInlineMeta.classList.toggle('hidden', !showSel);
-    if (showSel) {
-      $('selectionActionCount').textContent = `${selCount}건 선택`;
-      $('clearSelectedPidsBtn').disabled = state.busy;
-    }
-  }
-  const countInfoEl = $('proposalCountInfo');
-  if (countInfoEl) {
-    countInfoEl.classList.toggle('hidden', showSel);
-  }
+  renderBulkActions();
 
   const memoBulk = $('memoBulkActions');
   if (memoBulk) {
@@ -2150,6 +2182,18 @@ function renderCompletionCardHtml(appliedCount, rejectedCount, hasHwp) {
     </div>`;
 }
 
+const ACTION_LABELS = { apply: '반영', reject: '거절', undo: '되돌리기', reopen: '다시 열기' };
+
+/** 일괄 처리에서 실패한 제안에 이유를 붙인다. 묶음 카드에서는 번호도 함께 적는다 */
+function renderProposalFailures(items) {
+  return items.map((p) => {
+    const f = state.proposalFailures.get(Number(p.pid));
+    if (!f) return '';
+    const who = items.length > 1 ? `#${p.pid} ` : '';
+    return `<div class="proposal-failure">${who}${ACTION_LABELS[f.action]} 실패: ${escapeHtml(f.reason)}</div>`;
+  }).join('');
+}
+
 function renderProposals() {
   const { pending, applied, rejected, memos } = updateProposalCounts();
   const hasHwp = Boolean(getActiveHwpInstance());
@@ -2233,6 +2277,9 @@ function renderProposals() {
     }
   }
 
+  // 사라진 유형의 필터가 위에서 정리됐을 수 있으므로 버튼 범위를 다시 맞춘다
+  renderBulkActions();
+
   const filteredList = state.filter === 'memos'
     ? []
     : rawList.filter((p) => matchesProposalCategory(p) && matchesProposalQuery(p, query));
@@ -2292,6 +2339,7 @@ function renderProposals() {
         p.description,
         p.reason,
         p.editedAt,
+        state.proposalFailures.get(Number(p.pid))?.reason,
       ]);
 
   const proposalsSig = JSON.stringify([
@@ -2459,6 +2507,7 @@ function renderProposals() {
         </div>
         ${renderProposalDiff(p)}
         ${explanation ? `<div class="proposal-reason">${escapeHtml(explanation)}</div>` : ''}
+        ${renderProposalFailures([p])}
         <div class="proposal-actions">
           <div class="proposal-actions-left">
             ${loc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${p.pid}" data-ref="${escapeHtml(rawRef)}" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}">한글에서 위치 보기</button>` : ''}
@@ -2549,6 +2598,7 @@ function renderProposals() {
         </div>
         ${renderProposalDiff(sample)}
         ${groupExplanation ? `<div class="proposal-reason">${escapeHtml(groupExplanation)}</div>` : ''}
+        ${renderProposalFailures(items)}
         <div class="group-expand-row">
           <div class="group-expand-head">
             <button type="button" class="group-expand-btn" data-group-key="${escapeHtml(key)}" aria-expanded="${isExpanded}">
@@ -2696,6 +2746,7 @@ async function syncFromHangul({ newSession = false } = {}) {
     const switchedDoc = Boolean(res.sessionReset || newSession || (prevDocId && prevDocId !== res.session?.docId));
     if (switchedDoc) {
       state.selectedPids.clear();
+      state.proposalFailures.clear();
       state.expandedGroups.clear();
       state.groupLocateCursor.clear();
       state.categoryFilters.clear();
@@ -3241,6 +3292,7 @@ async function handleProposalAction(pid, action) {
       body: JSON.stringify({}),
     });
     state.selectedPids.delete(Number(pid));
+    if (action === 'undo') state.proposalFailures.clear();
 
     const label = { apply: '반영', reject: '거절', undo: '되돌리기', reopen: '다시 열기' }[action] || action;
     if (shouldSyncHwp) {
@@ -3276,7 +3328,17 @@ async function handleProposalAction(pid, action) {
   }
 }
 
-async function handleBatchProposalAction(pids, action, label = '') {
+/** 엔진 오류 문구의 내부 위치 표기(s0/p3/n0)를 화면 표기로 바꾼다 */
+function readableEngineError(msg) {
+  return String(msg || '알 수 없는 오류').replace(/(?:문단 )?\b(s\d+\/p\d+(?:\/n\d+)*)/g, (_, ref) => formatRefLabel(ref));
+}
+
+function summarizePids(pids) {
+  const head = pids.slice(0, 5).map((pid) => `#${pid}`).join(', ');
+  return pids.length > 5 ? `${head} 외 ${pids.length - 5}건` : head;
+}
+
+async function handleBatchProposalAction(pids, action) {
   if (!state.session?.docId || state.busy) return;
   const cleanPids = [...new Set((Array.isArray(pids) ? pids : []).map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))];
   if (!cleanPids.length) return;
@@ -3287,71 +3349,78 @@ async function handleBatchProposalAction(pids, action, label = '') {
     return showAlert('열린 한글 문서가 불러온 문서와 달라 반영할 수 없습니다.', 'error');
   }
 
+  let notice = null;
   state.busy = true;
   renderProposals();
   try {
-    const firstProp = cleanPids
-      .map((pid) => (state.proposals || []).find((x) => Number(x.pid) === pid))
-      .find(Boolean) || null;
     const res = await api(`/api/sidebar/docs/${state.session.docId}/proposals/batch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pids: cleanPids, action }),
     });
+    const docId = state.session.docId;
+    const failed = Array.isArray(res.failed) ? res.failed : [];
+    const donePids = Array.isArray(res.done) ? res.done.map(Number) : [];
+    const doneCount = donePids.length;
     for (const pid of cleanPids) state.selectedPids.delete(pid);
-    const doneCount = res.processed ?? cleanPids.length;
-    const failCount = Array.isArray(res.failed) ? res.failed.length : 0;
-    const failNote = failCount ? ` (실패 ${failCount}건)` : '';
-    const prefix = label || `선택한 제안 ${doneCount}건`;
+    // 문서가 바뀌면 지난 실패 이유는 더 맞지 않을 수 있다
+    state.proposalFailures.clear();
+    for (const f of failed) {
+      const p = (state.proposals || []).find((x) => Number(x.pid) === Number(f.pid));
+      if (p) state.proposalFailures.set(Number(f.pid), { action, reason: readableEngineError(f.error), status: p.status, editedAt: p.editedAt || '' });
+    }
+    const verb = ACTION_LABELS[action];
+    const failNote = failed.length
+      ? ` ${failed.length}건은 ${verb}에 실패했습니다(${summarizePids(failed.map((f) => f.pid))}). 카드에서 이유를 확인해 주세요.`
+      : '';
+    // 반영과 거절은 알림에서 바로 대기 상태로 되돌릴 수 있다
+    const revert = doneCount > 0 && (action === 'apply' || action === 'reject')
+      ? {
+          label: failed.length ? `${doneCount}건 되돌리기` : '되돌리기',
+          onClick: () => {
+            if (state.session?.docId !== docId) return undefined;
+            return action === 'apply'
+              ? handleBatchProposalAction(donePids, 'undo')
+              : reopenProposalsBatch(donePids, `제안 ${doneCount}건의 거절을 되돌렸습니다.`);
+          },
+        }
+      : null;
+    const report = (msg, { type = 'success', duration = 3500 } = {}) => {
+      // 실패가 섞였으면 읽고 닫을 때까지 남긴다
+      notice = [`${msg}${failNote}`, failed.length ? 'error' : type, failed.length ? 0 : (revert ? 8000 : duration), revert];
+    };
 
-    if (shouldSyncHwp && doneCount > 0) {
-      const failedPidSet = new Set((Array.isArray(res.failed) ? res.failed : []).map((f) => Number(f?.pid)));
-      const appliedProps = cleanPids
-        .filter((pid) => !failedPidSet.has(pid))
-        .map((pid) => (state.proposals || []).find((x) => Number(x.pid) === pid))
-        .filter(Boolean);
-      const patches = appliedProps.map((p) => buildTextPatchFromProposal(p, { action })).filter(Boolean);
+    if (!doneCount) {
+      report(failed.length ? '처리된 제안이 없습니다.' : '이미 처리된 제안이라 바뀐 내용이 없습니다.', { type: 'info' });
+    } else if (shouldSyncHwp) {
+      const doneSet = new Set(donePids);
+      const doneProps = (state.proposals || []).filter((x) => doneSet.has(Number(x.pid)));
+      const patches = doneProps.map((p) => buildTextPatchFromProposal(p, { action })).filter(Boolean);
       try {
         const hadBackup = Boolean(state.session?.lastBackupPath);
-        const locate = buildPostApplyLocate(firstProp, { action });
+        const locate = buildPostApplyLocate(doneProps[0] || null, { action });
         await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
-        const patchFailNote = hwpPendingNote();
-        if (action === 'undo') {
-          showAlert(`${prefix}을 되돌리고 한글 문서에 적용했습니다.${failNote}${patchFailNote}`, patchFailNote ? 'info' : 'success', patchFailNote ? 8000 : 4000);
-        } else {
-          const backupNote = !hadBackup ? ' (원본 자동 백업됨 · Ctrl+Z 취소 가능)' : '';
-          showAlert(`${prefix}을 반영하고 한글 문서에 적용했습니다.${failNote}${backupNote}${patchFailNote}`, patchFailNote ? 'info' : 'success', patchFailNote ? 8000 : 4000);
-        }
+        const pendingNote = hwpPendingNote();
+        const backupNote = action === 'apply' && !hadBackup ? ' 원본은 자동 백업했습니다.' : '';
+        const what = action === 'undo' ? '되돌리고' : '반영하고';
+        report(`제안 ${doneCount}건을 ${what} 한글 문서에 적용했습니다.${backupNote}${pendingNote}`, pendingNote ? { type: 'info', duration: 8000 } : { duration: 4000 });
       } catch (hwpErr) {
-        const verb = action === 'undo' ? '되돌리기' : '반영';
-        showAlert(`${prefix} ${verb}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
+        notice = [`제안 ${doneCount}건의 ${verb} 결과는 저장했지만 한글 문서에 적용하지 못했습니다: ${hwpErr.message}${failNote}`, 'error'];
       }
-    } else if (action === 'reject' && doneCount > 0) {
-      showAlert(`${prefix}을 거절했습니다.${failNote}`, 'info', 6500, {
-        label: '되돌리기',
-        onClick: () => reopenProposalsBatch(cleanPids, `${prefix} 거절을 되돌렸습니다.`),
-      });
-    } else if (action === 'reopen') {
-      showAlert(`${prefix}을 다시 대기 목록으로 열었습니다.${failNote}`, 'success', 3500);
-    } else if (action === 'undo') {
-      showAlert(`${prefix}을 되돌렸습니다.${failNote}`, 'success', 3500);
     } else {
-      showAlert(
-        action === 'apply'
-          ? `${prefix}을 반영했습니다.${failNote}`
-          : `${prefix}을 거절했습니다.${failNote}`,
-        'success',
-        3500
-      );
+      const past = { apply: '반영했습니다', reject: '거절했습니다', undo: '되돌려 대기 목록으로 옮겼습니다', reopen: '다시 대기 목록으로 열었습니다' }[action];
+      report(`제안 ${doneCount}건을 ${past}.`, { type: action === 'reject' ? 'info' : 'success' });
     }
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error');
+    notice = [e.message, 'error'];
   } finally {
     state.busy = false;
     renderHeader();
     renderExceptionsDrawer();
     renderProposals();
+    // 처리 중에는 되돌리기가 눌리지 않으므로 끝난 뒤에 알린다
+    if (notice) showAlert(...notice);
   }
 }
 
@@ -3380,7 +3449,7 @@ async function reopenProposalsBatch(pids, successMsg = '') {
 function confirmOrRunBatch(pids, action, label) {
   const count = pids.length;
   if (count < 5) {
-    return handleBatchProposalAction(pids, action, label);
+    return handleBatchProposalAction(pids, action);
   }
   const modeLabel = $('applyModeSelect')?.value === 'reload' ? '파일 다시 열기' : '본문 교체';
   const hasHwp = Boolean(getActiveHwpInstance() && state.session?.syncMethod !== 'manual-upload');
@@ -3389,17 +3458,17 @@ function confirmOrRunBatch(pids, action, label) {
   let confirmBtnClass = 'btn-secondary';
 
   if (action === 'apply') {
-    msg = `${label}(${count}건)을${hasHwp ? ` [${modeLabel}] 방식으로 한글에` : ''} 한 번에 반영할까요?`;
+    msg = `${label} ${count}건을${hasHwp ? ` [${modeLabel}] 방식으로 한글에` : ''} 한 번에 반영할까요?`;
     confirmLabel = `${count}건 반영`;
     confirmBtnClass = 'btn-success';
   } else if (action === 'undo') {
-    msg = `${label}(${count}건)을 한 번에 되돌리고${hasHwp ? ' 한글 문서에 적용할까요?' : ' 대기 목록으로 복구할까요?'}`;
+    msg = `${label} ${count}건을 한 번에 되돌리고${hasHwp ? ' 한글 문서에 적용할까요?' : ' 대기 목록으로 복구할까요?'}`;
     confirmLabel = `${count}건 되돌리기`;
   } else if (action === 'reopen') {
-    msg = `${label}(${count}건)을 모두 다시 대기 목록으로 열까요?`;
+    msg = `${label} ${count}건을 모두 다시 대기 목록으로 열까요?`;
     confirmLabel = `${count}건 다시 열기`;
   } else {
-    msg = `${label}(${count}건)을 한 번에 거절할까요?`;
+    msg = `${label} ${count}건을 한 번에 거절할까요?`;
     confirmLabel = `${count}건 거절`;
   }
   showInlineConfirm({
@@ -3407,7 +3476,7 @@ function confirmOrRunBatch(pids, action, label) {
     message: msg,
     confirmLabel,
     confirmBtnClass,
-    onConfirm: () => handleBatchProposalAction(pids, action, label),
+    onConfirm: () => handleBatchProposalAction(pids, action),
   });
 }
 
@@ -3523,13 +3592,48 @@ async function applyExceptionsToPending() {
   if (!state.session?.docId || state.busy) return;
   const pids = findMatchingPendingForAllExceptions(state.exceptions, state.proposals);
   if (!pids.length) return;
-  await handleBatchProposalAction(pids, 'reject', `예외 규칙과 일치하는 대기 제안 ${pids.length}건`);
+  await handleBatchProposalAction(pids, 'reject');
 }
 
-async function resolveAll(action) {
-  const pids = (state.proposals || []).filter((p) => p.status === 'pending').map((p) => Number(p.pid));
-  if (!pids.length) return;
-  await handleBatchProposalAction(pids, action, `대기 제안 ${pids.length}건`);
+/** 지금 보이는 제안 전체를 확인받고 처리한다. 가려진 제안은 건드리지 않는다 */
+function confirmVisibleBatch(action) {
+  const { pids, hiddenCount } = getVisibleProposals();
+  if (!pids.length || state.busy) return;
+  const n = pids.length;
+  const hasHwp = Boolean(getActiveHwpInstance() && state.session?.syncMethod !== 'manual-upload');
+  const modeLabel = $('applyModeSelect').value === 'reload' ? '파일 다시 열기' : '본문 교체';
+  const what = hiddenCount ? `지금 보이는 제안 ${n}건만` : `제안 ${n}건을 모두`;
+  const ask = {
+    apply: `${hasHwp ? `[${modeLabel}] 방식으로 한글에 ` : ''}반영할까요?`,
+    reject: '거절할까요?',
+    undo: `되돌려 대기 목록으로 옮길까요?${hasHwp ? ' 한글 문서에도 적용됩니다.' : ''}`,
+    reopen: '다시 대기 목록으로 열까요?',
+  }[action];
+  showInlineConfirm({
+    containerId: 'bulkConfirmBar',
+    message: `${what} ${ask}${hiddenCount ? ` 필터·검색에 가려진 ${hiddenCount}건은 그대로 둡니다.` : ''}`,
+    confirmLabel: `${n}건 ${ACTION_LABELS[action]}`,
+    confirmBtnClass: action === 'apply' ? 'btn-success' : 'btn-secondary',
+    onConfirm: () => handleBatchProposalAction(pids, action),
+  });
+}
+
+/** 선택한 제안을 처리한다. 가려진 선택이 섞여 있으면 건수와 무관하게 확인받는다 */
+function runSelectedBatch(action) {
+  const { all, visible, hiddenCount } = splitSelection();
+  if (!all.length) return undefined;
+  if (!hiddenCount) return confirmOrRunBatch(all, action, '선택한 제안');
+  const verb = ACTION_LABELS[action];
+  return showInlineConfirm({
+    containerId: 'bulkConfirmBar',
+    message: `선택한 제안 ${all.length}건 중 ${hiddenCount}건은 필터·검색에 가려져 지금 보이지 않습니다. 함께 ${verb}할까요?`,
+    confirmLabel: `${all.length}건 모두 ${verb}`,
+    confirmBtnClass: action === 'apply' ? 'btn-success' : 'btn-secondary',
+    extraAction: visible.length
+      ? { label: `보이는 ${visible.length}건만`, onClick: () => handleBatchProposalAction(visible, action) }
+      : null,
+    onConfirm: () => handleBatchProposalAction(all, action),
+  });
 }
 
 async function deleteMemo(memoId) {
@@ -3725,32 +3829,9 @@ $('downloadHwpxBtn').addEventListener('click', () => {
 });
 
 // 일괄 작업 인라인 2단계 확인
-$('applyAllBtn').addEventListener('click', () => {
-  const count = (state.proposals || []).filter((p) => p.status === 'pending').length;
-  if (!count) return;
-  const modeLabel = $('applyModeSelect').value === 'reload' ? '파일 다시 열기' : '본문 교체';
-  const hasHwp = Boolean(getActiveHwpInstance() && state.session?.syncMethod !== 'manual-upload');
-  const targetNote = hasHwp ? ` [${modeLabel}] 방식으로 한글에` : '';
-  showInlineConfirm({
-    containerId: 'bulkConfirmBar',
-    message: `대기 중인 제안 ${count}건을${targetNote} 모두 반영할까요?`,
-    confirmLabel: `${count}건 모두 반영`,
-    confirmBtnClass: 'btn-success',
-    onConfirm: () => resolveAll('apply'),
-  });
-});
-
-$('rejectAllBtn').addEventListener('click', () => {
-  const count = (state.proposals || []).filter((p) => p.status === 'pending').length;
-  if (!count) return;
-  showInlineConfirm({
-    containerId: 'bulkConfirmBar',
-    message: `대기 중인 제안 ${count}건을 모두 거절할까요?`,
-    confirmLabel: `${count}건 모두 거절`,
-    confirmBtnClass: 'btn-secondary',
-    onConfirm: () => resolveAll('reject'),
-  });
-});
+$('applyAllBtn').addEventListener('click', () => confirmVisibleBatch('apply'));
+$('rejectAllBtn').addEventListener('click', () => confirmVisibleBatch('reject'));
+$('revertAllBtn').addEventListener('click', () => confirmVisibleBatch(state.filter === 'applied' ? 'undo' : 'reopen'));
 
 $('deleteAllMemosBtn').addEventListener('click', () => {
   const count = (state.memos || []).filter((m) => m.id).length;
@@ -4125,6 +4206,7 @@ $('proposalList').addEventListener('keydown', (e) => {
 });
 
 $('proposalList').addEventListener('change', (e) => {
+  dismissBulkConfirm();
   const singleCb = e.target.closest('.prop-select-cb');
   if (singleCb) {
     const pid = Number(singleCb.dataset.pid);
@@ -4206,7 +4288,7 @@ $('proposalList').addEventListener('click', async (e) => {
     const pids = String(groupActBtn.dataset.pids || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
     const action = groupActBtn.dataset.action;
     if (pids.length && ['apply', 'reject', 'undo', 'reopen'].includes(action)) {
-      await confirmOrRunBatch(pids, action, `동일 패턴 ${pids.length}건`);
+      await confirmOrRunBatch(pids, action, '동일 패턴 제안');
     }
     return;
   }
@@ -4431,6 +4513,7 @@ $('toggleSearchBtn')?.addEventListener('click', () => {
   }
 });
 $('proposalSearchInput')?.addEventListener('input', (e) => {
+  dismissBulkConfirm();
   state.proposalQuery = e.target.value;
   renderProposals();
 });
@@ -4438,6 +4521,7 @@ $('proposalSearchInput')?.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     e.preventDefault();
     e.stopPropagation();
+    dismissBulkConfirm();
     if (state.proposalQuery) {
       state.proposalQuery = '';
       e.target.value = '';
@@ -4450,6 +4534,7 @@ $('proposalSearchInput')?.addEventListener('keydown', (e) => {
   }
 });
 $('clearProposalSearchBtn')?.addEventListener('click', () => {
+  dismissBulkConfirm();
   state.proposalQuery = '';
   if ($('proposalSearchInput')) $('proposalSearchInput').value = '';
   renderProposals();
@@ -4464,6 +4549,7 @@ $('groupDuplicatesBtn')?.addEventListener('click', () => {
 $('categoryFilterRow')?.addEventListener('click', (e) => {
   const chip = e.target.closest('.cat-chip');
   if (!chip) return;
+  dismissBulkConfirm();
   const nextCat = chip.dataset.cat || 'all';
   if (nextCat === 'all') {
     state.categoryFilters.clear();
@@ -4486,6 +4572,7 @@ $('settingsManualFileBtn')?.addEventListener('click', () => $('manualFileInput')
 
 // 다중 체크 선택 (전체 선택 · 선택 해제 · 선택 항목 일괄 반영/거절)
 $('selectAllVisibleCb')?.addEventListener('change', (e) => {
+  dismissBulkConfirm();
   const checked = Boolean(e.target.checked);
   const query = String(state.proposalQuery || '').trim();
   const visiblePending = (state.proposals || [])
@@ -4499,21 +4586,13 @@ $('selectAllVisibleCb')?.addEventListener('change', (e) => {
 });
 
 $('clearSelectedPidsBtn')?.addEventListener('click', () => {
+  dismissBulkConfirm();
   state.selectedPids.clear();
   syncSelectionDom();
 });
 
-$('applySelectedBtn')?.addEventListener('click', async () => {
-  const pids = [...state.selectedPids];
-  if (!pids.length) return;
-  await confirmOrRunBatch(pids, 'apply', `선택한 제안 ${pids.length}건`);
-});
-
-$('rejectSelectedBtn')?.addEventListener('click', async () => {
-  const pids = [...state.selectedPids];
-  if (!pids.length) return;
-  await confirmOrRunBatch(pids, 'reject', `선택한 제안 ${pids.length}건`);
-});
+$('applySelectedBtn').addEventListener('click', () => runSelectedBatch('apply'));
+$('rejectSelectedBtn').addEventListener('click', () => runSelectedBatch('reject'));
 
 // 긴 목록 탐색: 스티키 헤더 그림자 + 맨 위로 플로팅 버튼
 const mainScrollEl = $('mainScroll');

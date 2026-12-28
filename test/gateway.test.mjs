@@ -96,7 +96,9 @@ test('묶음 안에서 막힌 제안만 실패로 남고 나머지는 반영된�
   const [x, y] = [(await mk('하나')).pid, (await mk('둘')).pid];
   const out = await side(`/docs/${id}/proposals/batch`, { action: 'apply', pids: [x, y] });
   assert.equal(out.processed, 1);
+  assert.deepEqual(out.done, [x]);
   assert.deepEqual(out.failed.map((f) => f.pid), [y]);
+  assert.ok(out.failed[0].error);
   assert.equal((await statuses(id))[x], 'applied');
 });
 

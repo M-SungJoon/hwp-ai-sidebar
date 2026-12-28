@@ -2481,6 +2481,18 @@ textarea#instructionInput::placeholder {
   overflow-wrap: anywhere;
 }
 
+.proposal-failure {
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--danger-ink);
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 5px 8px;
+  margin-bottom: 8px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
 .proposal-card.status-rejected .proposal-reason,
 .proposal-card.status-undone .proposal-reason {
   color: var(--rejected-text);
