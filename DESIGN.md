@@ -60,6 +60,7 @@
 - **Safety & Recovery:**
   - Inline two-step confirmation (`#bulkConfirmBar`, `#attachConfirmBar`, etc.) for bulk actions (`≥ 5` items or destructive operations).
   - Before/after rows carry a leading `전` / `후` text label (`.diff-side`), never color alone.
+  - Repeated card buttons keep the short visible label and append their target in the accessible name (`반영, 제안 #3`), via `ariaFor()`.
   - Focus survives re-renders: the same control, else the same card, else the card now in that position. Drawers and inline confirms return focus to their opener.
   - The locate button (`한글에서 위치 보기`, plus `n/N` on grouped cards) is always the first item of the card's bottom-left action row, followed by `표기 예외`.
   - Footer-anchored toast (`#alertBox`) with optional 1-click Undo (`되돌리기` / `실행 취소`) for applies, rejections and exception registration. Partial bulk failures keep the toast open with the failed numbers, and each failed card shows its reason (`.proposal-failure`).

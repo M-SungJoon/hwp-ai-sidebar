@@ -1819,6 +1819,11 @@ function buildProposalExplanation(p, { isNonTextDupReason = false } = {}) {
   return `${aiReason} (${subtle})`;
 }
 
+/** 카드마다 같은 버튼이 있으므로 스크린리더에는 화면 글자 뒤에 대상을 붙여 읽어 준다 */
+function ariaFor(text, subject) {
+  return `aria-label="${escapeHtml(`${text}, ${subject}`)}"`;
+}
+
 function isEditableProposal(p) {
   return p.status === 'pending' && (p.type === 'replace' || p.type === 'insert');
 }
@@ -2443,8 +2448,9 @@ function renderProposalList() {
       .map((m) => {
         const refLabel = m.ref ? formatRefLabel(m.ref) : '';
         const locateSnippet = getMemoLocateSnippet(m);
+        const subject = [m.number != null ? `메모 #${m.number}` : '메모', refLabel].filter(Boolean).join(', ');
         return `
-      <article class="proposal-card" tabindex="-1" data-card-key="m${escapeHtml(m.id ?? '')}" aria-label="${escapeHtml(['메모', refLabel].filter(Boolean).join(', '))}">
+      <article class="proposal-card" tabindex="-1" data-card-key="m${escapeHtml(m.id ?? '')}" aria-label="${escapeHtml(subject)}">
         <div class="proposal-head">
           <div class="proposal-tags">
             <span class="badge badge-type">메모${m.number != null ? ` #${escapeHtml(m.number)}` : ''}</span>
@@ -2455,10 +2461,10 @@ function renderProposalList() {
         <div class="diff-block"><div class="diff-info">${escapeHtml(m.text || '')}</div></div>
         <div class="proposal-actions">
           <div class="proposal-actions-left">
-            ${locateSnippet && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-ref="${escapeHtml(m.ref || '')}" data-text="${escapeHtml(locateSnippet)}" data-alt-text="">한글에서 위치 보기</button>` : ''}
+            ${locateSnippet && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-ref="${escapeHtml(m.ref || '')}" data-text="${escapeHtml(locateSnippet)}" data-alt-text="" ${ariaFor('한글에서 위치 보기', subject)}>한글에서 위치 보기</button>` : ''}
           </div>
           <div class="proposal-actions-right">
-            ${m.id ? `<button type="button" class="btn btn-xs btn-danger-ghost memo-delete-btn" data-memo-id="${escapeHtml(m.id)}" ${dis || (mismatch ? 'disabled' : '')}>삭제</button>` : ''}
+            ${m.id ? `<button type="button" class="btn btn-xs btn-danger-ghost memo-delete-btn" data-memo-id="${escapeHtml(m.id)}" ${ariaFor('삭제', subject)} ${dis || (mismatch ? 'disabled' : '')}>삭제</button>` : ''}
           </div>
         </div>
       </article>`;
@@ -2515,35 +2521,37 @@ function renderProposalList() {
     const applyDis = state.busy || mismatch ? 'disabled' : '';
     const isEditing = state.editingProposal && Number(state.editingProposal.pid) === Number(p.pid);
 
+    const subject = `제안 #${p.pid}`;
     let actionButtons = '';
     if (isEditing) {
+      const editApplyText = isThisBusy ? '반영 중...' : '수정 후 반영';
       actionButtons = `
-        <button type="button" class="btn btn-xs btn-ghost prop-edit-cancel" ${dis}>취소</button>
-        <button type="button" class="btn btn-xs btn-secondary prop-edit-save" data-pid="${p.pid}" ${dis}>저장</button>
-        <button type="button" class="btn btn-xs btn-success prop-edit-apply" data-pid="${p.pid}" ${applyDis}>${isThisBusy ? '반영 중...' : '수정 후 반영'}</button>
+        <button type="button" class="btn btn-xs btn-ghost prop-edit-cancel" ${ariaFor('취소', `${subject} 수정`)} ${dis}>취소</button>
+        <button type="button" class="btn btn-xs btn-secondary prop-edit-save" data-pid="${p.pid}" ${ariaFor('저장', `${subject} 수정`)} ${dis}>저장</button>
+        <button type="button" class="btn btn-xs btn-success prop-edit-apply" data-pid="${p.pid}" ${ariaFor(editApplyText, subject)} ${applyDis}>${editApplyText}</button>
       `;
     } else if (p.status === 'pending') {
       const editBtn = isEditableProposal(p)
-        ? `<button type="button" class="btn btn-xs btn-secondary prop-edit-start" data-pid="${p.pid}" ${dis}>수정</button>`
+        ? `<button type="button" class="btn btn-xs btn-secondary prop-edit-start" data-pid="${p.pid}" ${ariaFor('수정', subject)} ${dis}>수정</button>`
         : '';
       const rejectText = isThisBusy && state.busyProposal.action === 'reject' ? '거절 중...' : '거절';
       const applyText = isThisBusy && state.busyProposal.action === 'apply' ? '반영 중...' : '반영';
       actionButtons = `
         ${editBtn}
-        <button type="button" class="btn btn-xs btn-ghost prop-action" data-pid="${p.pid}" data-action="reject" ${dis}>${rejectText}</button>
-        <button type="button" class="btn btn-xs btn-success prop-action" data-pid="${p.pid}" data-action="apply" ${applyDis}>${applyText}</button>
+        <button type="button" class="btn btn-xs btn-ghost prop-action" data-pid="${p.pid}" data-action="reject" ${ariaFor(rejectText, subject)} ${dis}>${rejectText}</button>
+        <button type="button" class="btn btn-xs btn-success prop-action" data-pid="${p.pid}" data-action="apply" ${ariaFor(applyText, subject)} ${applyDis}>${applyText}</button>
       `;
     } else if (p.status === 'applied') {
       const undoText = isThisBusy && state.busyProposal.action === 'undo' ? '되돌리는 중...' : '되돌리기';
-      actionButtons = `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="undo" ${applyDis}>${undoText}</button>`;
+      actionButtons = `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="undo" ${ariaFor(undoText, subject)} ${applyDis}>${undoText}</button>`;
     } else {
       const reopenText = isThisBusy && state.busyProposal.action === 'reopen' ? '여는 중...' : '다시 열기';
-      actionButtons = `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="reopen" ${dis}>${reopenText}</button>`;
+      actionButtons = `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${p.pid}" data-action="reopen" ${ariaFor(reopenText, subject)} ${dis}>${reopenText}</button>`;
     }
 
     const canExcept = p.status === 'pending' && p.type === 'replace' && !isEditing && Boolean(p.find ?? p.original);
     const exceptBtn = canExcept
-      ? `<button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${p.pid}" data-find="${escapeHtml(p.find ?? p.original ?? '')}" data-replace="${escapeHtml(p.replace ?? '')}" title="이 표기를 예외로 등록하고 앞으로 수정 제안하지 않습니다" ${dis}>표기 예외</button>`
+      ? `<button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${p.pid}" data-find="${escapeHtml(p.find ?? p.original ?? '')}" data-replace="${escapeHtml(p.replace ?? '')}" title="이 표기를 예외로 등록하고 앞으로 수정 제안하지 않습니다" ${ariaFor('표기 예외', subject)} ${dis}>표기 예외</button>`
       : '';
 
     const isNonTextDupReason = !['replace', 'insert', 'delete', 'delete_paragraphs'].includes(p.type)
@@ -2573,7 +2581,7 @@ function renderProposalList() {
         ${renderProposalFailures([p])}
         <div class="proposal-actions">
           <div class="proposal-actions-left">
-            ${loc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${p.pid}" data-ref="${escapeHtml(rawRef)}" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}">한글에서 위치 보기</button>` : ''}
+            ${loc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${p.pid}" data-ref="${escapeHtml(rawRef)}" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}" ${ariaFor('한글에서 위치 보기', subject)}>한글에서 위치 보기</button>` : ''}
             ${exceptBtn}
           </div>
           <div class="proposal-actions-right">
@@ -2595,6 +2603,8 @@ function renderProposalList() {
     const applyDis = state.busy || mismatch ? 'disabled' : '';
     const findStr = String(sample.find ?? sample.original ?? '');
     const repStr = String(sample.replace ?? '');
+    const patternText = findStr || repStr;
+    const subject = `동일 패턴 "${patternText.length > 20 ? `${patternText.slice(0, 20)}…` : patternText}"`;
     const isPendingTab = state.filter === 'pending';
     const isAppliedTab = state.filter === 'applied';
     const cardStatusClass = isPendingTab ? 'status-pending' : isAppliedTab ? 'status-applied' : 'status-rejected';
@@ -2612,12 +2622,13 @@ function renderProposalList() {
           const mLoc = getLocateSnippets(m);
           const mLocated = state.locatedPid != null && Number(state.locatedPid) === Number(m.pid);
           const mChecked = isPendingTab && state.selectedPids.has(Number(m.pid));
+          const mSubject = `제안 #${m.pid}`;
           const mActions = isPendingTab
-            ? `<button type="button" class="btn btn-xs btn-ghost prop-action" data-pid="${m.pid}" data-action="reject" ${dis}>거절</button>
-               <button type="button" class="btn btn-xs btn-success prop-action" data-pid="${m.pid}" data-action="apply" ${applyDis}>반영</button>`
+            ? `<button type="button" class="btn btn-xs btn-ghost prop-action" data-pid="${m.pid}" data-action="reject" ${ariaFor('거절', mSubject)} ${dis}>거절</button>
+               <button type="button" class="btn btn-xs btn-success prop-action" data-pid="${m.pid}" data-action="apply" ${ariaFor('반영', mSubject)} ${applyDis}>반영</button>`
             : isAppliedTab
-              ? `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${m.pid}" data-action="undo" ${applyDis}>되돌리기</button>`
-              : `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${m.pid}" data-action="reopen" ${dis}>다시 열기</button>`;
+              ? `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${m.pid}" data-action="undo" ${ariaFor('되돌리기', mSubject)} ${applyDis}>되돌리기</button>`
+              : `<button type="button" class="btn btn-xs btn-secondary prop-action" data-pid="${m.pid}" data-action="reopen" ${ariaFor('다시 열기', mSubject)} ${dis}>다시 열기</button>`;
           return `
             <div class="group-member-row${mLocated ? ' is-located' : ''}">
               <div class="group-member-info">
@@ -2626,7 +2637,7 @@ function renderProposalList() {
                 <span class="group-member-ref" title="${escapeHtml(mRawRef)}">${escapeHtml(mRef)}</span>
               </div>
               <div class="group-member-btns">
-                ${mLoc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${m.pid}" data-ref="${escapeHtml(mRawRef)}" data-text="${escapeHtml(mLoc.primary)}" data-alt-text="${escapeHtml(mLoc.fallback)}">위치</button>` : ''}
+                ${mLoc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${m.pid}" data-ref="${escapeHtml(mRawRef)}" data-text="${escapeHtml(mLoc.primary)}" data-alt-text="${escapeHtml(mLoc.fallback)}" ${ariaFor('위치 보기', mSubject)}>위치 보기</button>` : ''}
                 ${mActions}
               </div>
             </div>`;
@@ -2636,20 +2647,22 @@ function renderProposalList() {
     const groupExplanation = buildProposalExplanation(sample);
     const groupBadgeInfo = getProposalBadgeInfo(sample);
     const groupCheckHtml = isPendingTab
-      ? `<label class="card-check-wrap" title="이 묶음 ${items.length}건 모두 선택"><input type="checkbox" class="group-select-cb" data-pids="${pidsCsv}" aria-label="동일 패턴 ${items.length}건 전체 선택" ${allGroupChecked ? 'checked' : ''} data-indeterminate="${partialGroupChecked ? '1' : '0'}" ${dis} /></label>`
+      ? `<label class="card-check-wrap" title="이 묶음 ${items.length}건 모두 선택"><input type="checkbox" class="group-select-cb" data-pids="${pidsCsv}" aria-label="${escapeHtml(`${subject} ${items.length}건 전체 선택`)}" ${allGroupChecked ? 'checked' : ''} data-indeterminate="${partialGroupChecked ? '1' : '0'}" ${dis} /></label>`
       : '';
+    const expandText = `적용 위치 ${items.length}곳 ${isExpanded ? '접기' : '펼치기'}`;
+    const cycleText = `한글에서 위치 보기 ${nextLocNum}/${items.length}`;
     const groupFooterLeft = isPendingTab
-      ? `<button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${pidsCsv}" data-find="${escapeHtml(findStr)}" data-replace="${escapeHtml(repStr)}" title="이 표기를 예외로 등록하고 일치하는 ${items.length}건을 모두 제외합니다" ${dis}>표기 예외</button>`
+      ? `<button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${pidsCsv}" data-find="${escapeHtml(findStr)}" data-replace="${escapeHtml(repStr)}" title="이 표기를 예외로 등록하고 일치하는 ${items.length}건을 모두 제외합니다" ${ariaFor('표기 예외', subject)} ${dis}>표기 예외</button>`
       : '';
     const groupFooterRight = isPendingTab
-      ? `<button type="button" class="btn btn-xs btn-ghost prop-group-action" data-pids="${pidsCsv}" data-action="reject" ${dis}>${items.length}건 거절</button>
-         <button type="button" class="btn btn-xs btn-success prop-group-action" data-pids="${pidsCsv}" data-action="apply" ${applyDis}>${items.length}건 반영</button>`
+      ? `<button type="button" class="btn btn-xs btn-ghost prop-group-action" data-pids="${pidsCsv}" data-action="reject" ${ariaFor(`${items.length}건 거절`, subject)} ${dis}>${items.length}건 거절</button>
+         <button type="button" class="btn btn-xs btn-success prop-group-action" data-pids="${pidsCsv}" data-action="apply" ${ariaFor(`${items.length}건 반영`, subject)} ${applyDis}>${items.length}건 반영</button>`
       : isAppliedTab
-        ? `<button type="button" class="btn btn-xs btn-secondary prop-group-action" data-pids="${pidsCsv}" data-action="undo" ${applyDis}>${items.length}건 되돌리기</button>`
-        : `<button type="button" class="btn btn-xs btn-secondary prop-group-action" data-pids="${pidsCsv}" data-action="reopen" ${dis}>${items.length}건 다시 열기</button>`;
+        ? `<button type="button" class="btn btn-xs btn-secondary prop-group-action" data-pids="${pidsCsv}" data-action="undo" ${ariaFor(`${items.length}건 되돌리기`, subject)} ${applyDis}>${items.length}건 되돌리기</button>`
+        : `<button type="button" class="btn btn-xs btn-secondary prop-group-action" data-pids="${pidsCsv}" data-action="reopen" ${ariaFor(`${items.length}건 다시 열기`, subject)} ${dis}>${items.length}건 다시 열기</button>`;
 
     return `
-      <article class="proposal-card is-group ${cardStatusClass}${allGroupChecked ? ' is-checked' : ''}" tabindex="-1" data-card-key="g${escapeHtml(key)}" aria-label="${escapeHtml(`동일 패턴 ${items.length}건, ${groupBadgeInfo.label}, ${locSummary}`)}">
+      <article class="proposal-card is-group ${cardStatusClass}${allGroupChecked ? ' is-checked' : ''}" tabindex="-1" data-card-key="g${escapeHtml(key)}" aria-label="${escapeHtml(`${subject} ${items.length}건, ${groupBadgeInfo.label}, ${locSummary}`)}">
         <div class="proposal-head">
           <div class="proposal-tags">
             ${groupCheckHtml}
@@ -2664,16 +2677,16 @@ function renderProposalList() {
         ${renderProposalFailures(items)}
         <div class="group-expand-row">
           <div class="group-expand-head">
-            <button type="button" class="group-expand-btn" data-group-key="${escapeHtml(key)}" aria-expanded="${isExpanded}">
+            <button type="button" class="group-expand-btn" data-group-key="${escapeHtml(key)}" aria-expanded="${isExpanded}" ${ariaFor(expandText, subject)}>
               ${isExpanded ? SVG_CHEVRON_DOWN : SVG_CHEVRON_RIGHT}
-              <span>적용 위치 ${items.length}곳 ${isExpanded ? '접기' : '펼치기'}</span>
+              <span>${expandText}</span>
             </button>
           </div>
           ${membersHtml}
         </div>
         <div class="proposal-actions">
           <div class="proposal-actions-left">
-            ${hasHwp ? `<button type="button" class="btn btn-xs btn-ghost group-locate-cycle-btn" data-group-key="${escapeHtml(key)}" data-pids="${pidsCsv}" title="누를 때마다 다음 적용 위치로 이동합니다">한글에서 위치 보기 ${nextLocNum}/${items.length}</button>` : ''}
+            ${hasHwp ? `<button type="button" class="btn btn-xs btn-ghost group-locate-cycle-btn" data-group-key="${escapeHtml(key)}" data-pids="${pidsCsv}" title="누를 때마다 다음 적용 위치로 이동합니다" ${ariaFor(cycleText, subject)}>${cycleText}</button>` : ''}
             ${groupFooterLeft}
           </div>
           <div class="proposal-actions-right">
@@ -2817,7 +2830,7 @@ async function loadReviews() {
               </div>
               ${isOpen
                 ? '<span class="badge badge-type">열려 있음</span>'
-                : `<button type="button" class="btn btn-xs btn-secondary review-open-btn" data-doc-id="${escapeHtml(r.docId)}" aria-label="${escapeHtml(r.name)} 검토 열기">열기</button>`}
+                : `<button type="button" class="btn btn-xs btn-secondary review-open-btn" data-doc-id="${escapeHtml(r.docId)}" ${ariaFor('열기', `${r.name} 검토, ${fmtReviewDate(r.updatedAt)}`)}>열기</button>`}
             </div>`;
         }).join('')
       : '<div class="hint">아직 저장된 검토가 없습니다. AI 검토를 마치면 이곳에 나타납니다.</div>';
@@ -2846,7 +2859,10 @@ async function openReview(docId) {
   renderProposals();
   for (const btn of $('reviewList').querySelectorAll('.review-open-btn')) {
     btn.disabled = true;
-    if (btn.dataset.docId === docId) btn.textContent = '여는 중...';
+    if (btn.dataset.docId === docId) {
+      btn.textContent = '여는 중...';
+      btn.setAttribute('aria-label', btn.getAttribute('aria-label').replace(/^열기/, '여는 중...'));
+    }
   }
   // 한글이 큰 문서를 여는 데 오래 걸릴 수 있어 기다리다 그만둘 수 있게 한다
   showAlert('저장된 검토와 한글 문서를 여는 중입니다. 큰 문서는 시간이 걸릴 수 있습니다.', 'info', 0, { label: '취소', onClick: () => ctrl.abort() });
