@@ -40,7 +40,6 @@ export function createReviewIndex(file) {
             name: src?.sourceName || d.fileName || d.title,
             sourcePath: src?.sourcePath || '',
             sourceExt: src?.sourceExt || '',
-            known: Boolean(src), // 색인이 생기기 전의 검토는 파일 경로를 모른다
             updatedAt: d.updatedAt,
             running: d.requests > 0,
             pending,
@@ -53,8 +52,10 @@ export function createReviewIndex(file) {
   };
 }
 
-/** 이 검토가 그 파일을 검토한 것인지. 경로를 모르는 옛 검토는 파일 이름으로 맞춘다 */
-export function isSameSource(review, { path: filePath = '', name = '' }) {
-  if (review.sourcePath) return normPath(review.sourcePath) === normPath(filePath);
-  return !review.known && Boolean(filePath) && stem(review.name) !== '' && stem(review.name) === stem(name || filePath);
+/** 이 검토가 그 파일을 검토한 것인지. 경로를 모르거나 그 자리에 파일이 없으면(옮긴 경우) 파일 이름으로 맞춘다 */
+export function isSameSource(review, { path: filePath = '', name = '' }, exists = fs.existsSync) {
+  if (!filePath) return false;
+  if (review.sourcePath && normPath(review.sourcePath) === normPath(filePath)) return true;
+  if (stem(review.name) === '' || stem(review.name) !== stem(name || filePath)) return false;
+  return !review.sourcePath || !exists(review.sourcePath);
 }

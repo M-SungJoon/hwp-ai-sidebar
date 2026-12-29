@@ -468,6 +468,11 @@ code {
   flex-shrink: 0;
 }
 
+/* 창을 열 때 읽기 위치만 옮기며, 창 테두리가 이미 강조되어 있다 */
+.drawer:focus-visible {
+  outline: none;
+}
+
 .header-drawer {
   margin-bottom: 8px;
   border: 2.5px solid var(--primary);
@@ -2344,11 +2349,6 @@ textarea#instructionInput::placeholder {
   border-color: var(--primary-border);
 }
 
-.proposal-card.is-kbd-focus {
-  outline: 2px solid var(--primary);
-  outline-offset: 1px;
-}
-
 .proposal-card.is-located {
   border-color: var(--primary);
   background: #f8fbff;
@@ -2444,6 +2444,20 @@ textarea#instructionInput::placeholder {
   margin-bottom: 7px;
   font-size: 0.8125rem;
   line-height: 1.58;
+}
+
+/* 전·후 글자는 왼쪽 여백에 두어 여러 줄 본문과 섞이지 않게 한다 */
+:is(.diff-del, .diff-ins):has(> .diff-side) {
+  padding-left: 30px;
+}
+
+.diff-side {
+  float: left;
+  margin-left: -20px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: calc(1.58 * 0.8125rem);
+  user-select: none;
 }
 
 .diff-label {

@@ -461,7 +461,9 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       return created;
     };
 
-    if (session.docId && !newSession && session.sourcePath && session.sourcePath === snap.sourcePath) {
+    // 한글 없이 열어 둔 검토도 같은 문서면 새로 만들지 않고 이어 간다
+    const sameDoc = isSameSource({ sourcePath: session.sourcePath, name: session.sourceName }, { path: snap.sourcePath, name: snap.sourceName });
+    if (session.docId && !newSession && sameDoc) {
       try {
         doc = await coreFetch(`/api/docs/${session.docId}/upload`, {
           method: 'PUT',
@@ -530,12 +532,12 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   }
 
   /** 검토한 파일을 한글에서 열고 창이 뜨기를 기다린다. 열지 못하면 이유를 돌려준다 */
-  async function openReviewFile(review) {
+  async function openReviewFile(review, isCancelled) {
     if (!review.sourcePath) {
-      return { reason: '이 검토에는 파일 위치가 기록되어 있지 않습니다. 한글에서 문서를 직접 열어 한 번 연결하면 다음부터 함께 열립니다.' };
+      return { reason: '파일 위치가 기록되어 있지 않아 한글 문서는 열지 못했습니다. 한글에서 이름이 같은 문서를 연 뒤 [문서 불러오기]를 누르면 이어서 반영할 수 있습니다.' };
     }
     if (!fs.existsSync(review.sourcePath)) {
-      return { reason: `문서 파일을 찾을 수 없습니다(${review.sourcePath}). 옮기거나 이름을 바꿨다면 한글에서 직접 열어 주세요.` };
+      return { reason: `문서 파일을 찾을 수 없습니다(${review.sourcePath}). 다른 폴더로 옮겼다면 한글에서 그 파일을 연 뒤 [문서 불러오기]를 누르면 이어서 반영할 수 있습니다.` };
     }
     try {
       await openFileInHwp(review.sourcePath);
@@ -543,7 +545,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       return { reason: `한글에서 문서를 열지 못했습니다: ${err.message}` };
     }
     const until = Date.now() + OPEN_WAIT_MS;
-    while (Date.now() < until) {
+    while (Date.now() < until && !isCancelled()) {
       await new Promise((resolve) => setTimeout(resolve, 700));
       const inst = await findReviewWindow(review);
       if (inst) return { inst };
@@ -555,10 +557,15 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     const review = (await listReviews()).find((r) => r.docId === req.body?.docId);
     if (!review) return res.status(404).json({ ok: false, error: '저장된 검토를 찾을 수 없습니다. 목록을 다시 열어 확인해 주세요.' });
 
+    // 기다리는 동안 화면에서 취소하면 연결이 끊긴다. 그때는 지금 문서를 그대로 둔다
+    let cancelled = false;
+    res.on('close', () => { cancelled = !res.writableEnded; });
+
     // 그 문서를 한글에서 찾고, 닫혀 있으면 연다. 한글의 현재 내용에 맞춰 이어서 반영할 수 있게 연결한다
     let inst = await findReviewWindow(review);
     let reason = '';
-    if (!inst) ({ inst = null, reason = '' } = await openReviewFile(review));
+    if (!inst) ({ inst = null, reason = '' } = await openReviewFile(review, () => cancelled));
+    if (cancelled) return;
     if (inst) {
       const outPath = path.join(SNAPSHOT_DIR, `snap_${Date.now()}.hwpx`);
       const snap = await snapshotHwpDocument({ outPath, index: inst.index, hwnd: Number(inst.hwnd) || 0, saveFirst: false });
@@ -575,6 +582,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       } finally {
         storage.discard(snap.outPath);
       }
+      if (cancelled) return;
       session.docId = review.docId;
       session.title = review.name;
       await connectSnapshot(snap, { index: inst.index, fileName });

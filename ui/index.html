@@ -52,7 +52,7 @@
       </div>
 
       <!-- 도움말 드로어 (상단 아이콘 바로 하단) -->
-      <section class="drawer header-drawer hidden" id="helpDrawer" aria-label="사용 안내 및 백업 도움말">
+      <section class="drawer header-drawer hidden" id="helpDrawer" tabindex="-1" aria-label="사용 안내 및 백업 도움말">
         <div class="drawer-header">
           <strong>사용 안내 · 백업 및 복구</strong>
           <button type="button" class="icon-btn" id="closeHelpBtn" aria-label="사용 안내 닫기">
@@ -75,12 +75,16 @@
           <div class="help-item">
             <div class="setting-title">단축키</div>
             <p class="help-text"><code>/</code> 제안 검색 · <code>J</code>/<code>K</code> 카드 이동 · <code>X</code> 체크 선택 · <code>Enter</code> 한글 위치 보기 · <code>Ctrl+Enter</code> 검토 요청/수정 저장 · <code>Esc</code> 닫기</p>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="singleKeysCheck" checked />
+              <span>한 글자 단축키(<code>/</code> <code>J</code> <code>K</code> <code>X</code>) 사용</span>
+            </label>
           </div>
         </div>
       </section>
 
       <!-- 설정/Codex 드로어 (상단 아이콘 바로 하단) -->
-      <section class="drawer header-drawer hidden" id="settingsDrawer" aria-label="AI 엔진, 도킹, 한글 설정">
+      <section class="drawer header-drawer hidden" id="settingsDrawer" tabindex="-1" aria-label="AI 엔진, 도킹, 한글 설정">
         <div class="drawer-header">
           <strong>AI 엔진 · 도킹 · 한글 설정</strong>
           <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="설정 닫기">
@@ -299,7 +303,7 @@
     </header>
 
     <!-- 저장된 검토 드로어 -->
-    <section class="drawer hidden" id="reviewsDrawer" aria-label="저장된 검토">
+    <section class="drawer hidden" id="reviewsDrawer" tabindex="-1" aria-label="저장된 검토">
       <div class="drawer-header">
         <strong>저장된 검토</strong>
         <button type="button" class="icon-btn" id="closeReviewsBtn" aria-label="저장된 검토 닫기">
@@ -314,7 +318,7 @@
     </section>
 
     <!-- 표기·문법 예외 규칙 드로어 -->
-    <section class="drawer hidden" id="exceptionsDrawer" aria-label="표기 및 문법 예외 규칙 관리">
+    <section class="drawer hidden" id="exceptionsDrawer" tabindex="-1" aria-label="표기 및 문법 예외 규칙 관리">
       <div class="drawer-header">
         <strong>표기·문법 예외 규칙</strong>
         <button type="button" class="icon-btn" id="closeExceptionsBtn" aria-label="예외 규칙 닫기">

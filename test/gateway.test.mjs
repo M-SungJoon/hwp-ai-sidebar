@@ -153,5 +153,6 @@ test('저장된 검토를 다시 열면 제안과 처리 상태가 그대로 돌
   const opened = await side('/reviews/open', { docId: first });
   assert.deepEqual([opened.ok, opened.connected, opened.session.docId], [true, false, first]);
   assert.deepEqual(await statuses(first), before);
+  assert.match(opened.reason, /문서 불러오기/);
   assert.equal((await side('/reviews/open', { docId: '없는문서' })).status, 404);
 });

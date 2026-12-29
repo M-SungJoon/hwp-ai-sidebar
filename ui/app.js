@@ -181,7 +181,6 @@ const state = {
   proposalQuery: '',
   categoryFilters: new Set(),
   searchOpen: false,
-  focusedCardIndex: -1,
   selectedAids: new Set(),
   knownAids: new Set(),
   attachExtFilter: 'all',
@@ -221,6 +220,7 @@ function loadPrefs() {
     if (p.applyMode === 'replace' || p.applyMode === 'reload') $('applyModeSelect').value = p.applyMode;
     if (typeof p.tracked === 'boolean') $('trackedCheck').checked = p.tracked;
     if (typeof p.saveFirst === 'boolean') $('saveFirstCheck').checked = p.saveFirst;
+    if (typeof p.singleKeys === 'boolean') $('singleKeysCheck').checked = p.singleKeys;
     if (typeof p.groupDuplicates === 'boolean') state.groupDuplicates = p.groupDuplicates;
   } catch {}
 }
@@ -231,6 +231,7 @@ function savePrefs() {
       tracked: Boolean($('trackedCheck')?.checked),
       saveFirst: Boolean($('saveFirstCheck')?.checked),
       groupDuplicates: Boolean(state.groupDuplicates),
+      singleKeys: $('singleKeysCheck').checked,
     }));
   } catch {}
 }
@@ -263,11 +264,27 @@ let elapsedTimer = null;
 let alertTimer = null;
 let alertActionHandler = null;
 let renderedQuestionId = null;
-let pendingConfirm = null; // { targetElId, onConfirm }
+let pendingConfirm = null; // { targetElId, onConfirm, extraAction, opener }
 const POLL_INTERVAL_MS = 2000;
 
 function prefersReducedMotion() {
   return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+/** 앞에서부터 지금 쓸 수 있는 첫 요소로 키보드 위치를 옮긴다 */
+function focusFirst(...els) {
+  const el = els.find((x) => x?.isConnected && x !== document.body && !x.disabled && x.checkVisibility());
+  el?.focus();
+  return el;
+}
+
+function getActiveTab() {
+  return document.querySelector('#filterTabs .tab.active');
+}
+
+function isFocusLost() {
+  const el = document.activeElement;
+  return !el || el === document.body || el.disabled;
 }
 
 function showAlert(msg, type = 'info', duration = null, action = null) {
@@ -288,8 +305,10 @@ function showAlert(msg, type = 'info', duration = null, action = null) {
       actionBtn.textContent = action.label;
       actionBtn.classList.remove('hidden');
     } else {
+      const hadFocus = document.activeElement === actionBtn;
       alertActionHandler = null;
       actionBtn.classList.add('hidden');
+      if (hadFocus) $('alertCloseBtn').focus();
     }
   }
 
@@ -309,9 +328,11 @@ function hideAlert() {
   clearTimeout(alertTimer);
   alertTimer = null;
   alertActionHandler = null;
+  const hadFocus = $('alertBox').contains(document.activeElement);
   $('alertActionBtn')?.classList.add('hidden');
   $('alertBox')?.classList.add('hidden');
   $('footerWrap')?.classList.remove('has-alert');
+  if (hadFocus) focusFirst(getActiveTab());
 }
 
 function hideAllInlineConfirms() {
@@ -325,12 +346,20 @@ function hideAllInlineConfirms() {
   }
 }
 
+/** 확인창을 닫고 창을 연 버튼으로 키보드 위치를 돌려준다 */
+function closeInlineConfirm() {
+  const opener = pendingConfirm?.opener;
+  hideAllInlineConfirms();
+  focusFirst(opener, getActiveTab());
+}
+
 function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass = 'btn-primary', danger = false, extraAction = null, onConfirm }) {
+  const opener = pendingConfirm?.opener || document.activeElement;
   hideAllInlineConfirms();
   const box = $(containerId);
   if (!box) return;
 
-  pendingConfirm = { targetElId: containerId, onConfirm, extraAction };
+  pendingConfirm = { targetElId: containerId, onConfirm, extraAction, opener };
   box.className = `inline-confirm${danger ? ' danger' : ''}`;
   box.innerHTML = `
     <span class="inline-confirm-msg">${escapeHtml(message)}</span>
@@ -344,17 +373,15 @@ function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass
 
   box.querySelector('.inline-confirm-ok')?.addEventListener('click', async () => {
     const fn = onConfirm;
-    hideAllInlineConfirms();
+    closeInlineConfirm();
     await fn?.();
   });
   box.querySelector('.inline-confirm-extra')?.addEventListener('click', async () => {
     const fn = extraAction?.onClick;
-    hideAllInlineConfirms();
+    closeInlineConfirm();
     await fn?.();
   });
-  box.querySelector('.inline-confirm-cancel')?.addEventListener('click', () => {
-    hideAllInlineConfirms();
-  });
+  box.querySelector('.inline-confirm-cancel')?.addEventListener('click', closeInlineConfirm);
   box.querySelector('.inline-confirm-ok')?.focus();
 }
 
@@ -571,6 +598,7 @@ function renderAiSettingsPanel({ forceValues = false } = {}) {
       const isSelected = btn.dataset.provider === draftProvider;
       btn.classList.toggle('active', isSelected);
       btn.setAttribute('aria-checked', String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
     }
   }
 
@@ -1647,6 +1675,10 @@ function mergeDiffOps(ops) {
   return merged;
 }
 
+// 색을 구분하지 못하거나 화면을 듣는 사용자도 전후를 알 수 있게 글자로 적는다
+const DIFF_SIDE_BEFORE = '<span class="diff-side"><span class="sr-only">변경 </span>전</span>';
+const DIFF_SIDE_AFTER = '<span class="diff-side"><span class="sr-only">변경 </span>후</span>';
+
 function renderStackedDiffHtml(before, after) {
   let beforeHtml = escapeHtml(before);
   let afterHtml = escapeHtml(after);
@@ -1672,8 +1704,8 @@ function renderStackedDiffHtml(before, after) {
 
   return `
     <div class="diff-block">
-      <div class="diff-del">${beforeHtml}</div>
-      <div class="diff-ins">${afterHtml}</div>
+      <div class="diff-del">${DIFF_SIDE_BEFORE}${beforeHtml}</div>
+      <div class="diff-ins">${DIFF_SIDE_AFTER}${afterHtml}</div>
     </div>
   `;
 }
@@ -1797,7 +1829,7 @@ function renderProposalDiff(p) {
     const del = p.type === 'replace' ? (p.find ?? p.original ?? '') : '';
     return `
       <div class="diff-block">
-        ${del ? `<div class="diff-del">${escapeHtml(del)}</div>` : ''}
+        ${del ? `<div class="diff-del">${DIFF_SIDE_BEFORE}${escapeHtml(del)}</div>` : ''}
         <div class="proposal-edit-wrap">
           <label class="sr-only" for="proposalEditTextarea">제안 문구 직접 수정</label>
           <textarea class="proposal-edit-input" id="proposalEditTextarea" rows="3" placeholder="직접 수정할 문구를 입력하세요... (Ctrl+Enter 저장, Esc 취소)">${escapeHtml(state.editingProposal.value)}</textarea>
@@ -2197,7 +2229,35 @@ function renderProposalFailures(items) {
   }).join('');
 }
 
+/** 목록을 다시 그려도 키보드 위치가 사라지지 않게 한다. 보던 카드가 없어졌으면 그 자리에 온 카드로 옮긴다 */
 function renderProposals() {
+  const list = $('proposalList');
+  const active = document.activeElement;
+  if (active === list || !list.contains(active)) {
+    renderProposalList();
+    return;
+  }
+  const controlId = (el) => el.id || [el.className, el.dataset.action, el.dataset.pid].join('|');
+  const card = active.closest('.proposal-card');
+  const index = card ? [...list.querySelectorAll('.proposal-card')].indexOf(card) : 0;
+  const control = controlId(active);
+  const caret = active.tagName === 'TEXTAREA' ? [active.selectionStart, active.selectionEnd] : null;
+  // 마우스로 누른 때에는 다음 카드로 옮기면서 화면이 움직이지 않게 한다
+  const opts = { preventScroll: !active.matches(':focus-visible') };
+
+  renderProposalList();
+  if (active.isConnected && !active.disabled) return;
+
+  const cards = [...list.querySelectorAll('.proposal-card')];
+  const same = card ? cards.find((c) => c.dataset.cardKey === card.dataset.cardKey) : null;
+  const twin = same && [...same.querySelectorAll('button, input, textarea')].find((el) => !el.disabled && controlId(el) === control);
+  const target = twin || same || cards[Math.min(index, cards.length - 1)];
+  if (target) target.focus(opts);
+  else focusFirst($('startNewReviewBtn'), getActiveTab());
+  if (caret && twin) twin.setSelectionRange(...caret);
+}
+
+function renderProposalList() {
   const { pending, applied, rejected, memos } = updateProposalCounts();
   const hasHwp = Boolean(getActiveHwpInstance());
   const mismatch = isDocumentMismatched();
@@ -2384,7 +2444,7 @@ function renderProposals() {
         const refLabel = m.ref ? formatRefLabel(m.ref) : '';
         const locateSnippet = getMemoLocateSnippet(m);
         return `
-      <article class="proposal-card">
+      <article class="proposal-card" tabindex="-1" data-card-key="m${escapeHtml(m.id ?? '')}" aria-label="${escapeHtml(['메모', refLabel].filter(Boolean).join(', '))}">
         <div class="proposal-head">
           <div class="proposal-tags">
             <span class="badge badge-type">메모${m.number != null ? ` #${escapeHtml(m.number)}` : ''}</span>
@@ -2497,7 +2557,7 @@ function renderProposals() {
     const explanation = !isEditing ? buildProposalExplanation(p, { isNonTextDupReason }) : '';
 
     return `
-      <article class="proposal-card status-${escapeHtml(p.status)}${isEditing ? ' is-editing' : ''}${isLocated ? ' is-located' : ''}${isChecked ? ' is-checked' : ''}" data-pid="${p.pid}">
+      <article class="proposal-card status-${escapeHtml(p.status)}${isEditing ? ' is-editing' : ''}${isLocated ? ' is-located' : ''}${isChecked ? ' is-checked' : ''}" tabindex="-1" data-card-key="p${p.pid}" aria-label="${escapeHtml([`제안 #${p.pid}`, badgeInfo.label, refLabel].filter(Boolean).join(', '))}">
         <div class="proposal-head">
           <div class="proposal-tags">
             ${checkHtml}
@@ -2589,7 +2649,7 @@ function renderProposals() {
         : `<button type="button" class="btn btn-xs btn-secondary prop-group-action" data-pids="${pidsCsv}" data-action="reopen" ${dis}>${items.length}건 다시 열기</button>`;
 
     return `
-      <article class="proposal-card is-group ${cardStatusClass}${allGroupChecked ? ' is-checked' : ''}" data-group-key="${escapeHtml(key)}">
+      <article class="proposal-card is-group ${cardStatusClass}${allGroupChecked ? ' is-checked' : ''}" tabindex="-1" data-card-key="g${escapeHtml(key)}" aria-label="${escapeHtml(`동일 패턴 ${items.length}건, ${groupBadgeInfo.label}, ${locSummary}`)}">
         <div class="proposal-head">
           <div class="proposal-tags">
             ${groupCheckHtml}
@@ -2780,14 +2840,23 @@ function requestOpenReview(docId) {
 
 async function openReview(docId) {
   if (state.busy) return;
+  const ctrl = new AbortController();
   state.busy = true;
   renderHeader();
-  showAlert('저장된 검토와 한글 문서를 여는 중입니다...', 'info', 0);
+  renderProposals();
+  for (const btn of $('reviewList').querySelectorAll('.review-open-btn')) {
+    btn.disabled = true;
+    if (btn.dataset.docId === docId) btn.textContent = '여는 중...';
+  }
+  // 한글이 큰 문서를 여는 데 오래 걸릴 수 있어 기다리다 그만둘 수 있게 한다
+  showAlert('저장된 검토와 한글 문서를 여는 중입니다. 큰 문서는 시간이 걸릴 수 있습니다.', 'info', 0, { label: '취소', onClick: () => ctrl.abort() });
+  $('alertActionBtn').focus();
   try {
     const res = await api('/api/sidebar/reviews/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ docId }),
+      signal: ctrl.signal,
     });
     state.session = res.session;
     resetDocViewState();
@@ -2799,11 +2868,18 @@ async function openReview(docId) {
       : `"${res.session.sourceName}" 검토 내용만 열었습니다. ${res.reason}`,
     res.connected ? 'success' : 'info', res.connected ? 4000 : 15000);
   } catch (e) {
-    showAlert(e.message, 'error');
+    if (ctrl.signal.aborted) showAlert('검토 열기를 취소했습니다. 한글에서는 문서가 그대로 열릴 수 있습니다.', 'info');
+    else showAlert(e.message, 'error');
   } finally {
     state.busy = false;
     renderHeader();
     renderProposals();
+  }
+  if ($('reviewsDrawer').classList.contains('hidden')) {
+    focusFirst(getActiveTab());
+  } else {
+    await loadReviews();
+    focusFirst([...$('reviewList').querySelectorAll('.review-open-btn')].find((b) => b.dataset.docId === docId));
   }
 }
 
@@ -3404,9 +3480,6 @@ async function handleProposalAction(pid, action) {
       showAlert(`제안 #${pid} ${label} 완료`, 'success', 2500);
     }
     await pollState();
-    const nextAction = $('proposalList')?.querySelector('.prop-action, #startNewReviewBtn');
-    if (nextAction) nextAction.focus();
-    else $('filterTabs')?.querySelector('.tab.active')?.focus();
   } catch (e) {
     showAlert(e.message, 'error');
   } finally {
@@ -3508,6 +3581,7 @@ async function handleBatchProposalAction(pids, action) {
     renderHeader();
     renderExceptionsDrawer();
     renderProposals();
+    if (isFocusLost()) focusFirst(getActiveTab());
     // 처리 중에는 되돌리기가 눌리지 않으므로 끝난 뒤에 알린다
     if (notice) showAlert(...notice);
   }
@@ -3843,8 +3917,14 @@ function updatePresetUI() {
   }
 }
 
+let drawerOpener = null;
+
 function setDrawerOpen(drawerId, open) {
   const drawers = ['settingsDrawer', 'helpDrawer', 'reviewsDrawer', 'exceptionsDrawer'];
+  const drawer = $(drawerId);
+  const wasOpen = !drawer.classList.contains('hidden');
+  const active = document.activeElement;
+  const hadFocus = drawer.contains(active) || isFocusLost();
   for (const id of drawers) {
     const el = $(id);
     if (!el) continue;
@@ -3867,6 +3947,13 @@ function setDrawerOpen(drawerId, open) {
   $('helpToggleBtn')?.setAttribute('aria-expanded', String(helpOpen));
   $('reviewsBtn').setAttribute('aria-expanded', String(!$('reviewsDrawer').classList.contains('hidden')));
   $('openExceptionsBtn')?.setAttribute('aria-expanded', String(excOpen));
+
+  if (open && !wasOpen) {
+    drawerOpener = active;
+    drawer.focus();
+  } else if (!open && wasOpen && hadFocus) {
+    focusFirst(drawerOpener, document.querySelector(`[aria-controls="${drawerId}"]`));
+  }
 }
 
 // ── Event Listeners ──
@@ -3885,6 +3972,7 @@ $('reconnectServerBtn').addEventListener('click', () => pollState());
 $('applyModeSelect').addEventListener('change', savePrefs);
 $('trackedCheck').addEventListener('change', savePrefs);
 $('saveFirstCheck').addEventListener('change', savePrefs);
+$('singleKeysCheck').addEventListener('change', savePrefs);
 $('reviewBtn').addEventListener('click', () => submitReview());
 $('retryReviewBtn').addEventListener('click', () => {
   if (state.lastSubmittedInstruction && !$('instructionInput').value.trim()) {
@@ -4254,7 +4342,6 @@ $('filterTabs').addEventListener('click', (e) => {
   hideAllInlineConfirms();
   state.filter = tab.dataset.filter;
   state.categoryFilters.clear();
-  state.focusedCardIndex = -1;
   updateTabUI();
   renderProposals();
 });
@@ -4656,7 +4743,6 @@ $('categoryFilterRow')?.addEventListener('click', (e) => {
   } else {
     state.categoryFilters.add(nextCat);
   }
-  state.focusedCardIndex = -1;
   renderProposals();
   $('mainScroll')?.scrollTo({ top: 0, behavior: 'auto' });
 });
@@ -4756,6 +4842,17 @@ $('aiProviderToggle')?.addEventListener('click', (e) => {
   captureCurrentSettingsDraft();
   state.settingsDraftProvider = nextProvider;
   renderAiSettingsPanel({ forceValues: true });
+});
+
+$('aiProviderToggle')?.addEventListener('keydown', (e) => {
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  const btns = [...$('aiProviderToggle').querySelectorAll('.provider-btn')];
+  const cur = btns.indexOf(document.activeElement);
+  if (!step || cur < 0) return;
+  e.preventDefault();
+  const next = btns[(cur + step + btns.length) % btns.length];
+  next.click();
+  next.focus();
 });
 
 async function persistAiModelEffortDraft() {
@@ -5279,25 +5376,22 @@ $('alertActionBtn')?.addEventListener('click', async () => {
   if (typeof fn === 'function') await fn();
 });
 
-function setKeyboardCardFocus(nextIdx) {
+function getFocusedCard() {
+  return document.activeElement?.closest('#proposalList .proposal-card') || null;
+}
+
+function moveCardFocus(step) {
   const cards = [...document.querySelectorAll('#proposalList .proposal-card')];
-  if (!cards.length) {
-    state.focusedCardIndex = -1;
-    return null;
-  }
-  const clamped = Math.max(0, Math.min(cards.length - 1, nextIdx));
-  state.focusedCardIndex = clamped;
-  cards.forEach((c, idx) => c.classList.toggle('is-kbd-focus', idx === clamped));
-  const target = cards[clamped];
-  target?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
-  return target;
+  const next = Math.max(0, Math.min(cards.length - 1, cards.indexOf(getFocusedCard()) + step));
+  cards[next]?.focus({ preventScroll: true });
+  cards[next]?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
 }
 
 // 전역 단축키 (Esc 닫기 · / 검색 · J/K 카드 이동 · X 체크 · Enter 한글 위치 보기)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (pendingConfirm) {
-      hideAllInlineConfirms();
+      closeInlineConfirm();
       return;
     }
     if (state.editingProposal) {
@@ -5321,7 +5415,6 @@ document.addEventListener('keydown', (e) => {
     }
     if (!$('reviewsDrawer').classList.contains('hidden')) {
       setDrawerOpen('reviewsDrawer', false);
-      $('reviewsBtn').focus();
       return;
     }
     if (!$('exceptionsDrawer').classList.contains('hidden')) {
@@ -5347,42 +5440,34 @@ document.addEventListener('keydown', (e) => {
   );
   if (anyDrawerOpen) return;
 
-  if (e.key === '/') {
+  const card = getFocusedCard();
+  if (e.key === 'Enter' && card && e.target === card) {
+    const loc = card.querySelector('.group-locate-cycle-btn, .locate-btn');
+    if (loc) {
+      e.preventDefault();
+      loc.click();
+    }
+    return;
+  }
+
+  // 한 글자 단축키는 도움말에서 끌 수 있다
+  if (!$('singleKeysCheck').checked) return;
+  const key = e.key.toLowerCase();
+  if (key === '/') {
     if (!$('proposalToolbar')?.classList.contains('hidden')) {
       e.preventDefault();
       state.searchOpen = true;
       renderSearchBarState();
       $('proposalSearchInput')?.focus();
     }
-    return;
-  }
-  if (e.key === 'j' || e.key === 'J') {
+  } else if (key === 'j' || key === 'k') {
     e.preventDefault();
-    setKeyboardCardFocus(state.focusedCardIndex < 0 ? 0 : state.focusedCardIndex + 1);
-    return;
-  }
-  if (e.key === 'k' || e.key === 'K') {
-    e.preventDefault();
-    setKeyboardCardFocus(state.focusedCardIndex <= 0 ? 0 : state.focusedCardIndex - 1);
-    return;
-  }
-  if ((e.key === 'x' || e.key === 'X') && state.focusedCardIndex >= 0) {
-    const cards = [...document.querySelectorAll('#proposalList .proposal-card')];
-    const card = cards[state.focusedCardIndex];
+    moveCardFocus(key === 'j' ? 1 : -1);
+  } else if (key === 'x') {
     const cb = card?.querySelector('.prop-select-cb, .group-select-cb');
     if (cb) {
       e.preventDefault();
       cb.click();
-    }
-    return;
-  }
-  if (e.key === 'Enter' && state.focusedCardIndex >= 0 && tag !== 'button' && tag !== 'a') {
-    const cards = [...document.querySelectorAll('#proposalList .proposal-card')];
-    const card = cards[state.focusedCardIndex];
-    const loc = card?.querySelector('.group-locate-cycle-btn, .locate-btn');
-    if (loc) {
-      e.preventDefault();
-      loc.click();
     }
   }
 });
