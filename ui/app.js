@@ -1,3 +1,5 @@
+import { classifyProposalCategory } from './proposal-category.js';
+
 const $ = (id) => document.getElementById(id);
 
 const SVG_CLOSE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
@@ -38,42 +40,6 @@ const PROPOSAL_CATEGORIES = [
   { id: 'structure', label: '서식·구조', badgeClass: 'badge-cat-structure' },
 ];
 const PROPOSAL_CATEGORY_MAP = new Map(PROPOSAL_CATEGORIES.map((c) => [c.id, c]));
-
-function classifyProposalCategory(p) {
-  if (!p) return 'sentence';
-  if (p.type !== 'replace') return 'structure';
-  const a = String(p.find ?? p.original ?? '');
-  const b = String(p.replace ?? '');
-  const aNoSp = a.replace(/\s+/g, '');
-  const bNoSp = b.replace(/\s+/g, '');
-  if (a && b && aNoSp === bNoSp) return 'spacing';
-
-  // 기호·구두점·물결표·가운뎃점(특수 점/하이픈 변형 포함) 통일 (글자 자체는 동일)
-  const stripSym = (s) => s.replace(/[\s\uFF5E\u223C~\u2024\u0387\u318D\u00B7\u2027\u2219\u30FB\u2022\u2010\u2011\u2013\u2014\u2212\uFF0D\-.,·•/()[\]]/g, '');
-  if (a && b && stripSym(a) === stripSym(b)) return 'symbol';
-
-  // 단위 표기 통일 (숫자 값은 그대로이거나 ㏈/㎩2s → ㏈ re 1 μ㎩²·s 같은 순수 단위 표현)
-  const UNIT_RE = /(㏈|㎩|㎐|㎑|㎒|㎧|㎹|㎿|㎘|㎞|㎝|㎜|㎡|㎥|μ|µ|dB|Hz|kHz|Pa|m\/s|m²|m³|min|MW|kW)/i;
-  if (UNIT_RE.test(`${a} ${b}`) && Math.max(a.length, b.length) <= 36) {
-    const numsA = (a.match(/\d+(?:[.,]\d+)?/g) || []).map((x) => x.replace(',', '.')).join('|');
-    const numsB = (b.match(/\d+(?:[.,]\d+)?/g) || []).map((x) => x.replace(',', '.')).join('|');
-    const isPureUnitExpr = UNIT_RE.test(a) && UNIT_RE.test(b) && !/^\d+(?:[.,]\d+)?/.test(a.trim()) && !/^\d+(?:[.,]\d+)?/.test(b.trim());
-    if (numsA === numsB || isPureUnitExpr) return 'symbol';
-  }
-
-  // 수치·날짜·시간 값 자체의 수정 (짧은 수치/시간/날짜 표현)
-  const numsA = (a.match(/\d+(?:[.,]\d+)?/g) || []).join('|');
-  const numsB = (b.match(/\d+(?:[.,]\d+)?/g) || []).join('|');
-  if ((numsA || numsB) && numsA !== numsB && Math.max(a.length, b.length) <= 30) {
-    return 'number';
-  }
-
-  // 짧은 단어·전문용어·오탈자 교정 vs 문장·내용 보완
-  if (Math.max(a.length, b.length) <= 22 && !/[.?!다함음임]\s*$/.test(b)) {
-    return 'word';
-  }
-  return 'sentence';
-}
 
 function getProposalBadgeInfo(p) {
   if (!p) return { label: '문장 수정', badgeClass: 'badge-type' };
@@ -204,6 +170,7 @@ const state = {
   focusCategories: new Set(ALL_FOCUS_IDS),
   lastPresetPrompt: '',
   lastSubmittedInstruction: '',
+  lastSubmission: null, // 마지막으로 보낸 요청 { docId, docName, attachmentNames, payload, rid }
   settingsHydrated: false,
   requestStartMap: new Map(), // rid -> ms timestamp
   app: null,
@@ -353,8 +320,8 @@ function closeInlineConfirm() {
   focusFirst(opener, getActiveTab());
 }
 
-function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass = 'btn-primary', danger = false, extraAction = null, onConfirm }) {
-  const opener = pendingConfirm?.opener || document.activeElement;
+function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass = 'btn-primary', danger = false, extraAction = null, details = [], opener: openerEl = null, onConfirm }) {
+  const opener = openerEl || pendingConfirm?.opener || document.activeElement;
   hideAllInlineConfirms();
   const box = $(containerId);
   if (!box) return;
@@ -363,6 +330,7 @@ function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass
   box.className = `inline-confirm${danger ? ' danger' : ''}`;
   box.innerHTML = `
     <span class="inline-confirm-msg">${escapeHtml(message)}</span>
+    ${details.length ? `<dl class="inline-confirm-details">${details.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('')}</dl>` : ''}
     <div class="inline-confirm-btns">
       ${extraAction ? `<button type="button" class="btn btn-xs btn-secondary inline-confirm-extra">${escapeHtml(extraAction.label)}</button>` : ''}
       <button type="button" class="btn btn-xs ${confirmBtnClass} inline-confirm-ok">${escapeHtml(confirmLabel)}</button>
@@ -1335,10 +1303,7 @@ function renderAttachments() {
     dropHint.classList.toggle('hidden', list.length > 0 || Boolean(state.folderScan));
   }
 
-  const presetAttachHint = $('presetAttachHint');
-  if (presetAttachHint) {
-    presetAttachHint.classList.toggle('hidden', !(state.activePresetId === 'compare' && list.length === 0));
-  }
+  updatePresetAttachHint();
 
   const clearAllBtn = $('clearAllAttachBtn');
   if (clearAllBtn) {
@@ -1601,6 +1566,7 @@ function renderActiveRequest() {
     $('summaryTitle').textContent = 'AI 검토 실패';
     $('summaryText').textContent = String(latest.error);
     $('summaryErrorActions')?.classList.remove('hidden');
+    $('retryReviewBtn').classList.toggle('hidden', !canRetryLastReview());
   } else {
     summaryCard.classList.add('hidden');
   }
@@ -2208,24 +2174,50 @@ function renderOnboardingEmptyHtml(hasHwp) {
         <button type="button" class="btn btn-sm ${hasHwp ? 'btn-secondary' : 'btn-primary'}" data-onboard-action="open-file">.hwpx 직접 열기</button>
         <button type="button" class="btn btn-sm btn-secondary" data-onboard-action="reviews">저장된 검토</button>
       </div>
-      <div class="empty-safety-note">반영 전 원본 문서는 <code>data/backups/</code>에 자동 백업됩니다.</div>
+      <div class="empty-safety-note">한글에 반영하기 전 원본을 <code>data/backups/</code>에 자동 백업합니다.</div>
     </div>`;
 }
 
-function renderCompletionCardHtml(appliedCount, rejectedCount, hasHwp) {
-  const nextStep = hasHwp
-    ? '한글 문서에서 내용을 확인한 뒤 <strong>Ctrl+S</strong>로 저장해 마무리하세요.'
-    : '하단의 <strong>[.hwpx 저장]</strong> 버튼을 눌러 수정본 파일을 내려받으세요.';
-  const backupLine = appliedCount > 0
-    ? '원본 파일은 <code>data/backups/</code>에 안전하게 자동 백업되었습니다. '
-    : '';
+/** 지금 문서의 원본 백업이 실제로 있는지 */
+function hasDocBackup() {
+  const sess = state.session;
+  return Boolean(sess?.docId && sess.lastBackupPath && sess.lastBackupDocId === sess.docId);
+}
+
+/** 이번 반영에서 백업이 처음 생겼을 때 알림에 붙일 문구. 되돌리는 방법은 반영 방식에 맞춘다 */
+function firstBackupNote(hadBackup) {
+  if (hadBackup || !hasDocBackup()) return '';
+  return $('applyModeSelect').value === 'reload'
+    ? ' 원본은 자동 백업했습니다. 취소하려면 반영 탭에서 되돌리세요.'
+    : ' 원본은 자동 백업했습니다. 한글에서 Ctrl+Z로도 취소할 수 있습니다.';
+}
+
+function renderCompletionCardHtml(appliedCount, rejectedCount) {
+  const sess = state.session;
+  const isManual = sess.syncMethod === 'manual-upload';
+  const connected = !isManual && Boolean(getActiveHwpInstance());
+  const canRetry = connected && Boolean(sess.hwpPending) && !isDocumentMismatched();
+  let nextStep;
+  if (!appliedCount) {
+    nextStep = '반영한 수정이 없어 문서는 바뀌지 않았습니다.';
+  } else if (!connected) {
+    nextStep = `${isManual ? '연 파일은 그대로 있습니다. ' : '한글에 연결되어 있지 않습니다. '}하단의 <strong>[.hwpx 저장]</strong>을 눌러 수정본을 내려받으세요.`;
+  } else if (isDocumentMismatched()) {
+    nextStep = '지금 한글에 다른 문서가 열려 있습니다. 검토한 문서를 열어 내용을 확인한 뒤 저장해 주세요.';
+  } else if (sess.hwpPending) {
+    nextStep = '일부 수정이 아직 한글에 적용되지 않았습니다. 다시 적용한 뒤 저장해 주세요.';
+  } else {
+    nextStep = '한글 문서에서 내용을 확인한 뒤 <strong>Ctrl+S</strong>로 저장해 마무리하세요.';
+  }
+  const backupLine = appliedCount > 0 && hasDocBackup() ? ' 반영 전 원본은 <code>data/backups/</code>에 백업했습니다.' : '';
   return `
     <div class="completion-card">
       <div class="completion-head">${SVG_CHECK_CIRCLE}<span>모든 수정 제안을 검토했습니다</span></div>
       <div class="completion-stats">반영 <strong>${appliedCount}건</strong> · 거절 <strong>${rejectedCount}건</strong></div>
-      <div class="completion-note">${backupLine}${nextStep}</div>
+      <div class="completion-note">${nextStep}${backupLine}</div>
       <div class="completion-actions">
-        <button type="button" class="btn btn-xs btn-primary" id="startNewReviewBtn">새 검토 시작</button>
+        ${canRetry ? `<button type="button" class="btn btn-xs btn-primary" id="completionRetryBtn" ${state.busy ? 'disabled' : ''}>한글에 다시 적용</button>` : ''}
+        <button type="button" class="btn btn-xs ${canRetry ? 'btn-secondary' : 'btn-primary'}" id="startNewReviewBtn">새 검토 시작</button>
         ${appliedCount > 0 ? '<button type="button" class="btn btn-xs btn-secondary" id="viewAppliedTabBtn">반영 목록 보기</button>' : ''}
       </div>
     </div>`;
@@ -2486,7 +2478,7 @@ function renderProposalList() {
     if (!state.session?.docId) {
       container.innerHTML = renderOnboardingEmptyHtml(hasHwp);
     } else if (state.filter === 'pending' && (applied.length > 0 || rejected.length > 0)) {
-      container.innerHTML = renderCompletionCardHtml(applied.length, rejected.length, hasHwp);
+      container.innerHTML = renderCompletionCardHtml(applied.length, rejected.length);
     } else {
       const msg =
         state.filter === 'pending'
@@ -3300,7 +3292,7 @@ async function saveEditedProposal(pid, { applyAfter = false } = {}) {
   }
 }
 
-async function submitReview({ acknowledgeTransfer = '' } = {}) {
+async function submitReview() {
   if (isRequestRunning()) return;
   if (!state.session?.docId) return showAlert('먼저 상단에서 [문서 불러오기]를 눌러 주세요.', 'error');
   const instruction = $('instructionInput').value.trim();
@@ -3318,10 +3310,14 @@ async function submitReview({ acknowledgeTransfer = '' } = {}) {
     return showAlert('먼저 한글에서 영역을 드래그한 뒤 [다시 가져오기]를 눌러 주세요.', 'error');
   }
 
+  if (state.activePresetId === 'compare' && !state.selectedAids.size) {
+    updatePresetAttachHint();
+    $('presetAttachHint').scrollIntoView({ block: 'nearest' });
+    focusFirst(document.querySelector('#attachList .attach-toggle'), $('attachFileBtn'));
+    return showAlert(state.attachments?.length ? '대조할 참고 자료를 하나 이상 선택해 주세요.' : '대조할 참고 자료를 먼저 추가해 주세요.', 'error');
+  }
+
   state.busy = true;
-  state.lastSubmittedInstruction = instruction;
-  state.dismissedSummaryRid = null;
-  state.composerExpandedOverride = null;
   $('reviewBtn').disabled = true;
   try {
     const activeProvider = getActiveProviderId();
@@ -3347,39 +3343,94 @@ async function submitReview({ acknowledgeTransfer = '' } = {}) {
       effort,
       preserveStructure,
       focusCategories,
-      ...(acknowledgeTransfer ? { acknowledgeTransfer } : {}),
       ...(selectedAttachments.length ? { attachments: selectedAttachments } : {}),
     };
     if (state.scope === 'selection' && state.selection?.text) {
       if (state.selection.target) payload.target = state.selection.target;
       payload.selectedText = state.selection.text;
     }
-    const res = await api(`/api/sidebar/docs/${state.session.docId}/review`, {
+    await sendReview({
+      docId: state.session.docId,
+      docName: state.session.sourceName || state.session.title || '',
+      attachmentNames: (state.attachments || []).filter((a) => state.selectedAids.has(a.aid)).map((a) => a.origName || a.name),
+      payload,
+    });
+  } catch (e) {
+    showAlert(e.message, 'error');
+  } finally {
+    state.busy = false;
+    renderHeader();
+  }
+}
+
+/** 외부 전송을 확인받을 때 보여 줄 내용. 실제로 보낼 요청에서 뽑는다 */
+function describeReview({ docName, attachmentNames, payload }) {
+  const names = attachmentNames.slice(0, 3).join(', ');
+  const more = attachmentNames.length > 3 ? ` 외 ${attachmentNames.length - 3}건` : '';
+  const text = payload.selectedText ? payload.selectedText.replace(/\s+/g, ' ').trim() : '';
+  const cut = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  return [
+    ['보낼 곳', getProviderInfo(payload.provider).shortLabel],
+    ['문서', docName || '이름 없는 문서'],
+    ['범위', text ? `선택 영역 "${cut(text, 40)}"` : '문서 전체'],
+    ['참고 자료', attachmentNames.length ? `${names}${more}` : '없음'],
+    ['지시', cut(payload.instruction.replace(/\s+/g, ' '), 80)],
+  ];
+}
+
+/** 만들어 둔 요청을 그대로 보낸다. 전송 확인과 재요청에서도 같은 내용을 쓴다 */
+async function sendReview(submission, { acknowledgeTransfer = '' } = {}) {
+  const { docId, payload } = submission;
+  if (state.session?.docId !== docId) return showAlert('그사이 다른 문서로 바뀌어 요청을 보내지 않았습니다.', 'error');
+  state.busy = true;
+  renderHeader();
+  try {
+    const res = await api(`/api/sidebar/docs/${docId}/review`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, ...(acknowledgeTransfer ? { acknowledgeTransfer } : {}) }),
     });
-    const scopeMsg = state.scope === 'selection' ? '선택 영역 기준으로 ' : '';
-    const refMsg = selectedAttachments.length ? `참고 자료 ${selectedAttachments.length}건과 함께 ` : '';
+    state.lastSubmission = { ...submission, rid: res.request?.rid };
+    state.lastSubmittedInstruction = payload.instruction;
+    state.dismissedSummaryRid = null;
+    state.composerExpandedOverride = null;
+    const scopeMsg = payload.selectedText ? '선택 영역 기준으로 ' : '';
+    const refMsg = payload.attachments?.length ? `참고 자료 ${payload.attachments.length}건과 함께 ` : '';
     showAlert(`${refMsg}${scopeMsg}AI 검토를 시작했습니다. 완료되면 아래에 수정 제안이 표시됩니다.`, 'success');
     state.filter = 'pending';
     updateTabUI();
     await pollState();
   } catch (e) {
-    if (e.code === 'AI_TRANSFER_NOTICE') {
-      showInlineConfirm({
-        containerId: 'transferConfirm',
-        message: `${e.message} 이 안내는 AI 서비스마다 한 번만 표시됩니다.`,
-        confirmLabel: '확인하고 요청',
-        onConfirm: () => submitReview({ acknowledgeTransfer: e.payload.provider }),
-      });
-    } else {
-      showAlert(e.message, 'error');
-    }
+    if (e.code !== 'AI_TRANSFER_NOTICE') return showAlert(e.message, 'error');
+    // 확인창은 작성 칸 안에 있으므로 접혀 있으면 펼치고, 지난 알림이 가리지 않게 닫는다
+    hideAlert();
+    state.composerExpandedOverride = true;
+    renderComposerCollapse();
+    showInlineConfirm({
+      containerId: 'transferConfirm',
+      message: `${e.message} 이 안내는 AI 서비스마다 한 번만 표시됩니다.`,
+      details: describeReview(submission),
+      confirmLabel: '이 내용으로 보내기',
+      opener: $('reviewBtn'),
+      onConfirm: () => sendReview(submission, { acknowledgeTransfer: e.payload.provider }),
+    });
+    $('transferConfirm').scrollIntoView({ block: 'nearest' });
   } finally {
     state.busy = false;
     renderHeader();
   }
+}
+
+/** 실패한 요청을 보낸 내용 그대로 다시 보낸다 */
+function retryLastReview() {
+  if (isRequestRunning() || state.busy || !canRetryLastReview()) return;
+  sendReview(state.lastSubmission);
+}
+
+function canRetryLastReview() {
+  const last = state.lastSubmission;
+  const latest = getLatestRequest();
+  return Boolean(last && last.docId === state.session?.docId && latest && Number(last.rid) === Number(latest.rid));
 }
 
 function buildTextPatchFromProposal(proposal, { action = 'apply', overrideText = null } = {}) {
@@ -3487,11 +3538,11 @@ async function handleProposalAction(pid, action) {
     const label = { apply: '반영', reject: '거절', undo: '되돌리기', reopen: '다시 열기' }[action] || action;
     if (shouldSyncHwp) {
       try {
-        const hadBackup = Boolean(state.session?.lastBackupPath);
+        const hadBackup = hasDocBackup();
         const locate = buildPostApplyLocate(targetProp, { action });
         const patches = [buildTextPatchFromProposal(targetProp, { action })].filter(Boolean);
         await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
-        const backupNote = !hadBackup && action === 'apply' ? ' (원본 자동 백업됨 · Ctrl+Z 취소 가능)' : '';
+        const backupNote = action === 'apply' ? firstBackupNote(hadBackup) : '';
         showAlert(`제안 #${pid} ${label} 후 한글 문서에 적용했습니다.${backupNote}${hwpPendingNote()}`, hwpPendingNote() ? 'info' : 'success', hwpPendingNote() ? 8000 : 3800);
       } catch (hwpErr) {
         showAlert(`제안 #${pid} ${label}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
@@ -3584,11 +3635,11 @@ async function handleBatchProposalAction(pids, action) {
       const doneProps = (state.proposals || []).filter((x) => doneSet.has(Number(x.pid)));
       const patches = doneProps.map((p) => buildTextPatchFromProposal(p, { action })).filter(Boolean);
       try {
-        const hadBackup = Boolean(state.session?.lastBackupPath);
+        const hadBackup = hasDocBackup();
         const locate = buildPostApplyLocate(doneProps[0] || null, { action });
         await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
         const pendingNote = hwpPendingNote();
-        const backupNote = action === 'apply' && !hadBackup ? ' 원본은 자동 백업했습니다.' : '';
+        const backupNote = action === 'apply' ? firstBackupNote(hadBackup) : '';
         const what = action === 'undo' ? '되돌리고' : '반영하고';
         report(`제안 ${doneCount}건을 ${what} 한글 문서에 적용했습니다.${backupNote}${pendingNote}`, pendingNote ? { type: 'info', duration: 8000 } : { duration: 4000 });
       } catch (hwpErr) {
@@ -3936,10 +3987,27 @@ function updatePresetUI() {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-pressed', String(active));
   });
-  const presetAttachHint = $('presetAttachHint');
-  if (presetAttachHint) {
-    presetAttachHint.classList.toggle('hidden', !(state.activePresetId === 'compare' && (state.attachments?.length || 0) === 0));
+  updatePresetAttachHint();
+}
+
+/** 참고 자료 없이 요청하게 되는 상황을 미리 알린다 */
+function updatePresetAttachHint() {
+  const total = state.attachments?.length || 0;
+  const comparing = state.activePresetId === 'compare';
+  let html = '';
+  if (!total && comparing) {
+    html = '참고 자료가 아직 없습니다. 위 <strong>+ 파일</strong> 또는 <strong>+ 폴더</strong>로 대조할 자료를 먼저 추가해 주세요.';
+  } else if (total && !state.selectedAids.size) {
+    html = comparing
+      ? '선택한 참고 자료가 없습니다. 위 목록에서 대조할 자료를 선택해 주세요.'
+      : '선택한 참고 자료가 없어 문서만 보고 검토합니다.';
   }
+  const hint = $('presetAttachHint');
+  if (hint.dataset.html !== html) {
+    hint.dataset.html = html;
+    hint.innerHTML = html;
+  }
+  hint.classList.toggle('hidden', !html);
 }
 
 let drawerOpener = null;
@@ -3999,14 +4067,22 @@ $('trackedCheck').addEventListener('change', savePrefs);
 $('saveFirstCheck').addEventListener('change', savePrefs);
 $('singleKeysCheck').addEventListener('change', savePrefs);
 $('reviewBtn').addEventListener('click', () => submitReview());
-$('retryReviewBtn').addEventListener('click', () => {
+$('retryReviewBtn').addEventListener('click', retryLastReview);
+$('editRetryBtn').addEventListener('click', () => {
   if (state.lastSubmittedInstruction && !$('instructionInput').value.trim()) {
     $('instructionInput').value = state.lastSubmittedInstruction;
   }
   state.composerExpandedOverride = true;
   renderComposerCollapse();
-  submitReview();
+  $('instructionInput').focus();
 });
+// 전송 확인을 기다리는 동안 요청 내용을 바꾸면 확인창의 내용과 달라지므로 닫는다
+for (const type of ['input', 'click']) {
+  $('composerBody').addEventListener(type, (e) => {
+    if (pendingConfirm?.targetElId !== 'transferConfirm' || e.target.closest('#transferConfirm')) return;
+    if (type === 'input' || e.target.closest('button')) hideAllInlineConfirms();
+  });
+}
 
 $('hwpInstanceSelect').addEventListener('change', (e) => {
   state.selectedInstanceIndex = Number(e.target.value) || 0;
@@ -4437,6 +4513,10 @@ $('proposalList').addEventListener('click', async (e) => {
     if (onboardBtn.dataset.onboardAction === 'sync') syncFromHangul({ newSession: false });
     else if (onboardBtn.dataset.onboardAction === 'open-file') $('manualFileInput').click();
     else if (onboardBtn.dataset.onboardAction === 'reviews') setDrawerOpen('reviewsDrawer', true);
+    return;
+  }
+  if (e.target.closest('#completionRetryBtn')) {
+    retryPushToHangul();
     return;
   }
   if (e.target.closest('#startNewReviewBtn')) {

@@ -469,9 +469,7 @@
           </div>
 
           <div class="inline-confirm hidden" id="presetConflictBar" role="region" aria-label="작성 중인 지시문 덮어쓰기 확인"></div>
-          <div class="inline-hint hidden" id="presetAttachHint" role="status">
-            참고 자료가 아직 없습니다. 위 <strong>+ 파일</strong> 또는 <strong>+ 폴더</strong>로 대조할 자료를 먼저 추가해 주세요.
-          </div>
+          <div class="inline-hint hidden" id="presetAttachHint" role="status"></div>
 
           <label class="sr-only" for="instructionInput">AI 검토 지시 입력</label>
           <textarea
@@ -539,6 +537,7 @@
         <div class="summary-text" id="summaryText"></div>
         <div class="summary-actions" id="summaryErrorActions">
           <button type="button" class="btn btn-xs btn-secondary" id="retryReviewBtn">같은 내용으로 다시 요청</button>
+          <button type="button" class="btn btn-xs btn-ghost" id="editRetryBtn">내용 바꿔 요청</button>
         </div>
       </section>
 

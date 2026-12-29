@@ -792,6 +792,34 @@ code {
   font-weight: 600;
 }
 
+.inline-confirm-details {
+  flex: 1 1 100%;
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  color: var(--text);
+}
+
+.inline-confirm-details > div {
+  display: grid;
+  grid-template-columns: 4.5em 1fr;
+  gap: 6px;
+}
+
+.inline-confirm-details dt {
+  color: var(--text-secondary);
+}
+
+.inline-confirm-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 전송 확인 중에는 요청 버튼이 두 개로 보이지 않게 한다 */
+.prompt-footer:has(+ #transferConfirm:not(.hidden)) {
+  display: none;
+}
+
 .inline-confirm-btns {
   display: flex;
   align-items: center;
