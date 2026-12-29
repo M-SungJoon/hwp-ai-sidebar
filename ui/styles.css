@@ -114,11 +114,13 @@ code {
   flex-shrink: 0;
 }
 
+/* 글자를 키우거나 상태 문구가 길어 한 줄에 못 들어가면 제목 아래로 버튼을 내린다 */
 .header-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   margin-bottom: 8px;
 }
 
@@ -153,8 +155,9 @@ code {
 .header-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
-  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .chip {
@@ -2486,6 +2489,17 @@ textarea#instructionInput::placeholder {
   font-weight: 700;
   border-radius: 3px;
   padding: 0 2px;
+}
+
+/* 메모 본문: 고칠 내용이 아니므로 전/후 비교 상자를 쓰지 않는다 */
+.memo-text {
+  margin-bottom: 7px;
+  font-size: 0.8125rem;
+  line-height: 1.58;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .diff-info {

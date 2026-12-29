@@ -2458,7 +2458,7 @@ function renderProposalList() {
           </div>
           <span class="hint">${escapeHtml(m.author || m.by || 'AI')}</span>
         </div>
-        <div class="diff-block"><div class="diff-info">${escapeHtml(m.text || '')}</div></div>
+        <div class="memo-text">${escapeHtml(m.text || '')}</div>
         <div class="proposal-actions">
           <div class="proposal-actions-left">
             ${locateSnippet && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-ref="${escapeHtml(m.ref || '')}" data-text="${escapeHtml(locateSnippet)}" data-alt-text="" ${ariaFor('한글에서 위치 보기', subject)}>한글에서 위치 보기</button>` : ''}
