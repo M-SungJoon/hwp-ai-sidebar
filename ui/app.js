@@ -864,6 +864,15 @@ function renderHeader() {
     metaEl.title = metaEl.textContent;
     syncBtn.disabled = true;
     syncBtn.textContent = '문서 불러오기';
+  } else if (!state.hwp && state.pollFailCount > 0) {
+    // 한 번도 연결하지 못해 한글이 열려 있는지 알 수 없다
+    dot.className = 'brand-dot error';
+    titleEl.textContent = '한글 상태를 확인할 수 없습니다';
+    titleEl.title = titleEl.textContent;
+    metaEl.textContent = '사이드바 프로그램에 연결되면 열린 문서를 찾습니다';
+    metaEl.title = metaEl.textContent;
+    syncBtn.disabled = true;
+    syncBtn.textContent = '문서 불러오기';
   } else {
     dot.className = 'brand-dot warn';
     titleEl.textContent = '열린 한글 창이 없습니다';
@@ -2782,7 +2791,7 @@ async function pollState({ background = false } = {}) {
   } catch (e) {
     state.pollFailCount++;
     if (state.pollFailCount === 2) {
-      announceStatus('로컬 서버와 연결이 끊어졌습니다.');
+      announceStatus('사이드바 프로그램과 연결이 끊어졌습니다.');
       renderHeader();
     }
     console.error(e);

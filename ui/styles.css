@@ -2850,6 +2850,19 @@ textarea#instructionInput::placeholder {
 }
 
 /* Reduced Motion */
+/* 창을 크게 확대했거나 높이가 낮으면 도구 줄을 고정하지 않아 목록 자리를 남긴다.
+   도킹 최소 폭이 340px이라 320px 미만은 확대한 경우다 */
+@media (max-width: 319px), (max-height: 480px) {
+  .proposals-sticky-head {
+    position: static;
+  }
+
+  .proposals-sticky-head.is-stuck {
+    border-bottom-color: transparent;
+    box-shadow: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
@@ -2879,9 +2892,24 @@ textarea#instructionInput::placeholder {
     border: 2px solid CanvasText;
   }
 
-  .tab.active, .preset-chip.active, .ext-chip.active, .cat-chip.active, .focus-chip.active, .scope-btn.active, .provider-btn.active, .tool-btn.active, .tool-btn[aria-pressed="true"], .tool-btn[aria-expanded="true"] {
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
+  /* 브라우저가 글자 뒤에 까는 바탕색을 끄지 않으면 선택된 항목의 글자가 보이지 않는다.
+     종류별 색 규칙이 더 구체적이라 !important로 덮는다 */
+  :is(.tab, .preset-chip, .ext-chip, .cat-chip, .focus-chip, .scope-btn, .provider-btn, .tool-btn, .icon-btn).active,
+  :is(.tool-btn, .icon-btn)[aria-pressed="true"],
+  :is(.tool-btn, .icon-btn, .chip)[aria-expanded="true"] {
+    forced-color-adjust: none;
+    background: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+  }
+
+  .diff-mark-del, .diff-mark-ins {
+    forced-color-adjust: none;
+    background: Mark;
+    color: MarkText;
+  }
+
+  :is(.tab, .preset-chip, .ext-chip, .cat-chip, .focus-chip, .scope-btn, .provider-btn).active * {
+    color: inherit !important;
   }
 }

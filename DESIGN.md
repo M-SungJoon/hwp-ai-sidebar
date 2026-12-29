@@ -59,6 +59,8 @@
 - **Chrome discipline:**
   - Once a document is loaded, auxiliary sync links (`#syncOptionsRow`) collapse out of the header (remaining accessible in Settings).
   - `#proposalsStickyHead` stays pinned at the top of `#mainScroll` (`position: sticky`). Search (`#proposalSearchWrap`) collapses behind `#toggleSearchBtn` (`/`) until needed; `#bulkActions` (`모두 반영/거절`, or `보이는 N건 반영/거절` while a filter or search hides items), `#revertBulkActions` (`모두 되돌리기/다시 열기` on the applied and rejected tabs) and `#selectionActionBar` (`선택 N건 반영/선택 거절`) share the exact same top-right slot in `.tabs-bar` so the reflect CTA never shifts position when items are checked. Bulk actions only touch visible proposals; hidden checked items always need a confirm that states their count.
+- **Zoomed or short windows:** Below `320px` wide (only reachable by zooming) or `480px` tall, `#proposalsStickyHead` stops sticking so the list keeps its space.
+- **Forced colors:** Selected controls use `Highlight`/`HighlightText` with `forced-color-adjust: none`. Add any new selectable control to that list in `ui/styles.css`.
 - **Text enlargement:** `.header-top` and `.header-actions` wrap instead of overlapping when text is enlarged (checked at 200%) or the AI status label is long.
 - **Responsive breakpoint:** `@media (max-width: 399px)` adapts padding, full-width sync CTA, and wrapping dock inputs for `340px–399px` docked widths with zero horizontal overflow and zero mid-word button wrapping (`white-space: nowrap; word-break: keep-all`).
 - **List performance:** Proposal cards use `contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 155px;`, and checkbox selection updates DOM in place (`syncSelectionDom`) without replacing `#proposalList.innerHTML`.
