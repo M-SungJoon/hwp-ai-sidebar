@@ -251,7 +251,7 @@ function getActiveTab() {
 
 function isFocusLost() {
   const el = document.activeElement;
-  return !el || el === document.body || el.disabled;
+  return !el || el === document.body || el.disabled || !el.checkVisibility();
 }
 
 function showAlert(msg, type = 'info', duration = null, action = null) {
@@ -889,11 +889,15 @@ function renderHeader() {
   const retryBanner = $('hwpRetryBanner');
   if (retryBanner) {
     const pending = state.session?.hwpPending;
-    if (pending && pending.at !== state.hwpPendingDismissedAt) {
-      $('hwpRetryDesc').textContent = pending.message;
-      retryBanner.classList.remove('hidden');
-    } else {
-      retryBanner.classList.add('hidden');
+    const dismissed = Boolean(pending) && pending.at === state.hwpPendingDismissedAt;
+    if (pending) $('hwpRetryDesc').textContent = pending.message;
+    retryBanner.classList.toggle('hidden', !pending || dismissed);
+    // 알림을 닫아도 남은 건수와 다시 적용할 길은 문서 상태에 남긴다
+    $('hwpPendingRow').classList.toggle('hidden', !dismissed);
+    if (dismissed) {
+      const n = pending.pids?.length || 0;
+      $('hwpPendingText').textContent = n ? `한글에 적용되지 않은 수정 ${n}건` : '한글에 적용되지 않은 수정이 있음';
+      $('hwpPendingRetryBtn').disabled = state.busy;
     }
   }
 
@@ -2263,9 +2267,58 @@ function renderProposals() {
   if (caret && twin) twin.setSelectionRange(...caret);
 }
 
+/** 직접 연 문서에서 위치 보기를 쓸 수 없는 이유와 연결하는 방법을 알린다 */
+function renderConnectHint(hasHwp, itemCount, appliedCount) {
+  const sess = state.session;
+  const show = Boolean(sess?.docId && sess.syncMethod === 'manual-upload' && hasHwp && itemCount > 0);
+  $('connectHint').classList.toggle('hidden', !show);
+  if (!show) return;
+  const stem = (name) => String(name || '').replace(/\.hwpx?$/i, '').toLowerCase();
+  const inst = getActiveHwpInstance();
+  // 서버가 이어서 연결해 주는 조건과 같게 본다. 다르면 새 검토가 만들어져 지금 제안이 사라진다
+  const same = Boolean(inst.docPath) && (sess.sourcePath
+    ? sess.sourcePath.toLowerCase() === inst.docPath.toLowerCase()
+    : stem(sess.sourceName) === stem(inst.docName || inst.docPath.split(/[\\/]/).pop()));
+  // 연결하면 한글의 현재 내용이 기준이 되므로, 여기서만 반영한 수정이 있으면 권하지 않는다
+  const canConnect = same && !appliedCount;
+  $('connectHintText').textContent = canConnect
+    ? '이름이 같은 문서가 한글에 열려 있습니다. 연결하면 위치 보기와 한글 반영을 쓸 수 있습니다.'
+    : appliedCount
+      ? '직접 연 문서라 한글에서 위치를 볼 수 없습니다. 반영한 내용은 [.hwpx 저장]으로 내려받으세요.'
+      : '직접 연 문서라 한글에서 위치를 볼 수 없습니다. 같은 문서를 한글에서 열면 연결할 수 있습니다.';
+  $('connectHwpBtn').classList.toggle('hidden', !canConnect);
+  $('connectHwpBtn').disabled = state.busy;
+}
+
+/** 대기 중인 제안이 하나도 없을 때, 마지막 검토가 어떻게 끝났는지 알린다. 알릴 것이 없으면 빈 글 */
+function renderLastReviewHtml() {
+  const req = getLatestRequest();
+  const box = (title, desc = '') => `<div class="empty-state"><div class="empty-title">${title}</div>${desc}</div>`;
+  const line = (text) => `<div class="empty-desc">${text}</div>`;
+  if (!req) return box('아직 검토하지 않았습니다', line('위에서 검토할 내용을 정하고 [AI 검토 요청]을 눌러 주세요.'));
+  if (isRequestRunning(req)) return box('AI가 검토하고 있습니다', line('제안이 도착하면 여기에 표시됩니다.'));
+  if (req.status === 'cancelled') return box('검토를 취소했습니다', line('취소하기 전에 도착한 제안이 없습니다.'));
+  if (req.status !== 'done') return box('검토를 마치지 못했습니다', line('도착한 제안이 없습니다. 다시 요청해 주세요.'));
+  if ((state.proposals || []).some((p) => Number(p.rid) === Number(req.rid))) return '';
+
+  const sent = Number(state.lastSubmission?.rid) === Number(req.rid) ? state.lastSubmission.payload : null;
+  const selection = sent
+    ? Boolean(sent.selectedText)
+    : Boolean(req.target?.ref) || String(req.instruction || '').startsWith('[검토 대상 선택 영역]');
+  const summary = String(req.summaryBy === 'auto' ? '' : req.summary || req.aiSummary || req.noChangesReason || '')
+    .replace(/^문서 변경 없음:\s*/, '').trim();
+  return box('검토를 마쳤습니다. 새로 제안할 수정이 없습니다', [
+    line(`검토 범위: ${selection ? '선택 영역' : '문서 전체'}`),
+    summary ? `<div class="empty-desc review-summary">${escapeHtml(summary)}</div>` : '',
+    state.memos?.length ? line(`메모 탭에 의견 ${state.memos.length}건이 있습니다.`) : '',
+  ].join(''));
+}
+
 function renderProposalList() {
   const { pending, applied, rejected, memos } = updateProposalCounts();
   const hasHwp = Boolean(getActiveHwpInstance());
+  // 직접 연 문서는 어느 한글 창이 원본인지 알 수 없어 위치를 찾지 않는다
+  const canLocate = hasHwp && state.session?.syncMethod !== 'manual-upload';
   const mismatch = isDocumentMismatched();
   const container = $('proposalList');
   const query = String(state.proposalQuery || '').trim();
@@ -2302,6 +2355,7 @@ function renderProposalList() {
 
   // 카테고리 필터 칩 바 갱신 (2개 이상의 카테고리가 있을 때만 노출, 복수 선택 지원)
   const catRow = $('categoryFilterRow');
+  const focusedCat = catRow.contains(document.activeElement) ? document.activeElement.dataset.cat : '';
   if (catRow) {
     if (state.filter === 'memos' || !rawList.length) {
       state.categoryFilters.clear();
@@ -2345,6 +2399,13 @@ function renderProposalList() {
       }
     }
   }
+
+  if (focusedCat && !catRow.contains(document.activeElement)) {
+    const chip = catRow.querySelector(`[data-cat="${focusedCat}"]`) || catRow.querySelector('.cat-chip');
+    (chip || getActiveTab()).focus({ preventScroll: true });
+  }
+
+  renderConnectHint(hasHwp, totalInTab, applied.length);
 
   // 사라진 유형의 필터가 위에서 정리됐을 수 있으므로 버튼 범위를 다시 맞춘다
   renderBulkActions();
@@ -2414,7 +2475,7 @@ function renderProposalList() {
   const proposalsSig = JSON.stringify([
     state.filter,
     state.session?.docId || '',
-    hasHwp,
+    canLocate,
     mismatch,
     state.busy,
     busyPropKey,
@@ -2462,7 +2523,7 @@ function renderProposalList() {
         <div class="memo-text">${escapeHtml(m.text || '')}</div>
         <div class="proposal-actions">
           <div class="proposal-actions-left">
-            ${locateSnippet && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-ref="${escapeHtml(m.ref || '')}" data-text="${escapeHtml(locateSnippet)}" data-alt-text="" ${ariaFor('한글에서 위치 보기', subject)}>한글에서 위치 보기</button>` : ''}
+            ${locateSnippet && canLocate ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-ref="${escapeHtml(m.ref || '')}" data-text="${escapeHtml(locateSnippet)}" data-alt-text="" ${ariaFor('한글에서 위치 보기', subject)}>한글에서 위치 보기</button>` : ''}
           </div>
           <div class="proposal-actions-right">
             ${m.id ? `<button type="button" class="btn btn-xs btn-danger-ghost memo-delete-btn" data-memo-id="${escapeHtml(m.id)}" ${ariaFor('삭제', subject)} ${dis || (mismatch ? 'disabled' : '')}>삭제</button>` : ''}
@@ -2477,15 +2538,13 @@ function renderProposalList() {
   if (!rawList.length) {
     if (!state.session?.docId) {
       container.innerHTML = renderOnboardingEmptyHtml(hasHwp);
-    } else if (state.filter === 'pending' && (applied.length > 0 || rejected.length > 0)) {
-      container.innerHTML = renderCompletionCardHtml(applied.length, rejected.length);
+    } else if (state.filter === 'pending') {
+      const last = renderLastReviewHtml();
+      const handled = applied.length > 0 || rejected.length > 0;
+      container.innerHTML = `${last}${handled && !isRequestRunning() ? renderCompletionCardHtml(applied.length, rejected.length) : ''}`
+        || '<div class="empty-state"><div class="empty-title">대기 중인 수정 제안이 없습니다</div></div>';
     } else {
-      const msg =
-        state.filter === 'pending'
-          ? '대기 중인 수정 제안이 없습니다'
-          : state.filter === 'applied'
-            ? '아직 반영된 제안이 없습니다'
-            : '거절하거나 되돌린 제안이 없습니다';
+      const msg = state.filter === 'applied' ? '아직 반영된 제안이 없습니다' : '거절하거나 되돌린 제안이 없습니다';
       const desc =
         state.filter === 'applied'
           ? '대기 탭에서 원하는 항목의 [반영] 버튼을 눌러 적용해 보세요.'
@@ -2582,7 +2641,7 @@ function renderProposalList() {
         ${renderProposalFailures([p])}
         <div class="proposal-actions">
           <div class="proposal-actions-left">
-            ${loc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${p.pid}" data-ref="${escapeHtml(rawRef)}" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}" ${ariaFor('한글에서 위치 보기', subject)}>한글에서 위치 보기</button>` : ''}
+            ${loc.primary && canLocate ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${p.pid}" data-ref="${escapeHtml(rawRef)}" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}" ${ariaFor('한글에서 위치 보기', subject)}>한글에서 위치 보기</button>` : ''}
             ${exceptBtn}
           </div>
           <div class="proposal-actions-right">
@@ -2638,7 +2697,7 @@ function renderProposalList() {
                 <span class="group-member-ref" title="${escapeHtml(mRawRef)}">${escapeHtml(mRef)}</span>
               </div>
               <div class="group-member-btns">
-                ${mLoc.primary && hasHwp ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${m.pid}" data-ref="${escapeHtml(mRawRef)}" data-text="${escapeHtml(mLoc.primary)}" data-alt-text="${escapeHtml(mLoc.fallback)}" ${ariaFor('위치 보기', mSubject)}>위치 보기</button>` : ''}
+                ${mLoc.primary && canLocate ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${m.pid}" data-ref="${escapeHtml(mRawRef)}" data-text="${escapeHtml(mLoc.primary)}" data-alt-text="${escapeHtml(mLoc.fallback)}" ${ariaFor('위치 보기', mSubject)}>위치 보기</button>` : ''}
                 ${mActions}
               </div>
             </div>`;
@@ -2687,7 +2746,7 @@ function renderProposalList() {
         </div>
         <div class="proposal-actions">
           <div class="proposal-actions-left">
-            ${hasHwp ? `<button type="button" class="btn btn-xs btn-ghost group-locate-cycle-btn" data-group-key="${escapeHtml(key)}" data-pids="${pidsCsv}" title="누를 때마다 다음 적용 위치로 이동합니다" ${ariaFor(cycleText, subject)}>${cycleText}</button>` : ''}
+            ${canLocate ? `<button type="button" class="btn btn-xs btn-ghost group-locate-cycle-btn" data-group-key="${escapeHtml(key)}" data-pids="${pidsCsv}" title="누를 때마다 다음 적용 위치로 이동합니다" ${ariaFor(cycleText, subject)}>${cycleText}</button>` : ''}
             ${groupFooterLeft}
           </div>
           <div class="proposal-actions-right">
@@ -3510,6 +3569,7 @@ async function retryPushToHangul() {
     }
     renderHeader();
     renderProposals();
+    if (isFocusLost()) focusFirst($('retryPushBtn'), $('hwpPendingRetryBtn'), getActiveTab());
   }
 }
 
@@ -4053,9 +4113,12 @@ function setDrawerOpen(drawerId, open) {
 $('syncBtn').addEventListener('click', () => syncFromHangul({ newSession: false }));
 $('resyncMismatchBtn').addEventListener('click', () => syncFromHangul({ newSession: true }));
 $('retryPushBtn').addEventListener('click', retryPushToHangul);
+$('hwpPendingRetryBtn').addEventListener('click', retryPushToHangul);
+$('connectHwpBtn').addEventListener('click', () => syncFromHangul({ newSession: false }));
 $('dismissRetryBtn').addEventListener('click', () => {
   state.hwpPendingDismissedAt = state.session?.hwpPending?.at || 0;
   renderHeader();
+  focusFirst($('hwpPendingRetryBtn'));
 });
 $('refreshHwpBtn').addEventListener('click', async () => {
   await pollState();

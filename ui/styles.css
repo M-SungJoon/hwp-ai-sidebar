@@ -307,6 +307,39 @@ code {
   flex-shrink: 0;
 }
 
+.pending-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  margin-top: 6px;
+  color: var(--danger-ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.connect-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.connect-hint > span {
+  flex: 1 1 200px;
+}
+
+.review-summary {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.empty-state + .completion-card {
+  margin-top: 8px;
+}
+
 .instance-row {
   display: flex;
   align-items: center;

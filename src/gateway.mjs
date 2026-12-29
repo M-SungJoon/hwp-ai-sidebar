@@ -1332,6 +1332,10 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     if (!primary && !fallback && !cleanRef) {
       return res.status(400).json({ ok: false, error: '찾을 문장이 없습니다.' });
     }
+    // 직접 연 문서는 원본 창을 알 수 없어 다른 문서에서 찾게 된다
+    if (session.syncMethod === 'manual-upload') {
+      return res.status(409).json({ ok: false, error: '직접 연 문서는 한글에서 위치를 볼 수 없습니다. 같은 문서를 한글에서 연 뒤 [문서 불러오기]로 연결해 주세요.' });
+    }
 
     let paragraphs = null;
     if (docId && cleanRef) {

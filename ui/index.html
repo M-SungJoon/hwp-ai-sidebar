@@ -236,6 +236,12 @@
         </div>
       </div>
 
+      <!-- 미반영 알림을 닫은 뒤에도 남는 상태 -->
+      <div class="pending-row hidden" id="hwpPendingRow">
+        <span id="hwpPendingText"></span>
+        <button type="button" class="link-btn" id="hwpPendingRetryBtn">한글에 다시 적용</button>
+      </div>
+
       <!-- 다중 한글 창 선택 (2개 이상 열려 있을 때만 표시) -->
       <div class="instance-row hidden" id="hwpInstanceRow">
         <label class="instance-label" for="hwpInstanceSelect">대상 창</label>
@@ -599,6 +605,10 @@
           <div class="inline-confirm hidden" id="bulkConfirmBar" role="region" aria-label="일괄 작업 확인"></div>
         </div>
 
+        <div class="inline-hint connect-hint hidden" id="connectHint">
+          <span id="connectHintText"></span>
+          <button type="button" class="btn btn-xs btn-secondary hidden" id="connectHwpBtn">한글과 연결</button>
+        </div>
         <div id="proposalList" class="proposal-list" role="tabpanel" aria-labelledby="tabPending">
           <div class="empty-state onboarding-state">
             <div class="empty-icon" aria-hidden="true">

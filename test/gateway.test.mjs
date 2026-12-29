@@ -102,6 +102,17 @@ test('묶음 안에서 막힌 제안만 실패로 남고 나머지는 반영된�
   assert.equal((await statuses(id))[x], 'applied');
 });
 
+test('직접 연 문서에서는 다른 한글 창에서 위치를 찾지 않는다', async () => {
+  await upload();
+  const res = await fetch(`http://127.0.0.1:${gw.port}/api/sidebar/hwp/locate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: '아무 문장' }),
+  });
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /직접 연 문서/);
+});
+
 test('외부 전송 안내는 서비스마다 한 번 확인해야 요청이 만들어진다', async () => {
   const id = await upload();
   const ask = (extra) => side(`/docs/${id}/review`, { instruction: '검토', ...extra });
