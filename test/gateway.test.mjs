@@ -113,6 +113,20 @@ test('직접 연 문서에서는 다른 한글 창에서 위치를 찾지 않는
   assert.match((await res.json()).error, /직접 연 문서/);
 });
 
+test('이전 문서에서 가져온 선택 영역은 검토 요청을 만들기 전에 거절한다', async () => {
+  const first = await upload();
+  const second = await upload();
+  const result = await side(`/docs/${second}/review`, {
+    instruction: '선택 문장 검토',
+    selectedText: '이전 문서의 문장',
+    target: { ref: 's0/p1' },
+    selectionSource: { docId: first, syncedAt: '2026-01-01T00:00:00Z' },
+  });
+  assert.equal(result.status, 409);
+  assert.equal(result.code, 'STALE_SELECTION');
+  assert.equal((await core(`/docs/${second}/requests`)).list.length, 0);
+});
+
 test('외부 전송 안내는 서비스마다 한 번 확인해야 요청이 만들어진다', async () => {
   const id = await upload();
   const ask = (extra) => side(`/docs/${id}/review`, { instruction: '검토', ...extra });

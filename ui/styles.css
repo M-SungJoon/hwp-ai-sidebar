@@ -2691,6 +2691,15 @@ textarea#instructionInput::placeholder {
   border-radius: var(--radius);
 }
 
+.completion-card.is-pending {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
+
+.completion-card.is-pending .completion-head {
+  color: var(--warn-ink);
+}
+
 .completion-head {
   display: flex;
   align-items: center;
