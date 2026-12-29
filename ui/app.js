@@ -316,7 +316,7 @@ function hideAlert() {
 
 function hideAllInlineConfirms() {
   pendingConfirm = null;
-  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar', 'cancelReqConfirm', 'transferConfirm', 'allowShellConfirm', 'storageConfirm']) {
+  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar', 'cancelReqConfirm', 'transferConfirm', 'allowShellConfirm', 'storageConfirm', 'reviewOpenConfirm']) {
     const el = $(id);
     if (el) {
       el.classList.add('hidden');
@@ -804,7 +804,7 @@ function renderHeader() {
   const syncBtn = $('syncBtn');
   const titleEl = $('hwpDocTitle');
   const metaEl = $('hwpDocMeta');
-  if (inst) {
+  if (inst && !isManual) {
     dot.className = mismatch ? 'brand-dot warn' : 'brand-dot online';
     const titleStr = `${inst.docName}${inst.isModified ? ' *' : ''}`;
     const ver = inst.version ? `한글 ${inst.version}` : inst.moniker;
@@ -819,12 +819,14 @@ function renderHeader() {
   } else if (isManual) {
     dot.className = 'brand-dot online';
     const titleStr = sess.sourceName || sess.title || '직접 연 .hwpx 문서';
-    const metaStr = '로컬 .hwpx 파일 직접 열기 모드 (하단 [.hwpx 저장]으로 내려받기)';
+    const metaStr = inst
+      ? `한글에 연결 안 됨 · 한글에 열린 문서: ${inst.docName}`
+      : '한글에 연결 안 됨 · 하단 [.hwpx 저장]으로 내려받기';
     titleEl.textContent = titleStr;
     titleEl.title = titleStr;
     metaEl.textContent = metaStr;
     metaEl.title = metaStr;
-    syncBtn.disabled = true;
+    syncBtn.disabled = state.busy || !inst;
     syncBtn.textContent = '문서 불러오기';
   } else if (state.hwp?.hangulInstalled === false) {
     dot.className = 'brand-dot error';
@@ -2158,6 +2160,7 @@ function renderOnboardingEmptyHtml(hasHwp) {
       <div class="onboarding-actions">
         <button type="button" class="btn btn-sm ${hasHwp ? 'btn-primary' : 'btn-secondary'}" data-onboard-action="sync" ${hasHwp ? '' : 'disabled'}>문서 불러오기</button>
         <button type="button" class="btn btn-sm ${hasHwp ? 'btn-secondary' : 'btn-primary'}" data-onboard-action="open-file">.hwpx 직접 열기</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-onboard-action="reviews">저장된 검토</button>
       </div>
       <div class="empty-safety-note">반영 전 원본 문서는 <code>data/backups/</code>에 자동 백업됩니다.</div>
     </div>`;
@@ -2576,7 +2579,7 @@ function renderProposals() {
       ? `<label class="card-check-wrap" title="이 묶음 ${items.length}건 모두 선택"><input type="checkbox" class="group-select-cb" data-pids="${pidsCsv}" aria-label="동일 패턴 ${items.length}건 전체 선택" ${allGroupChecked ? 'checked' : ''} data-indeterminate="${partialGroupChecked ? '1' : '0'}" ${dis} /></label>`
       : '';
     const groupFooterLeft = isPendingTab
-      ? `<button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${pidsCsv}" data-find="${escapeHtml(findStr)}" data-replace="${escapeHtml(repStr)}" title="이 표기를 예외로 등록하고 일치하는 ${items.length}건을 모두 제외합니다" ${dis}>예외 등록</button>`
+      ? `<button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${pidsCsv}" data-find="${escapeHtml(findStr)}" data-replace="${escapeHtml(repStr)}" title="이 표기를 예외로 등록하고 일치하는 ${items.length}건을 모두 제외합니다" ${dis}>표기 예외</button>`
       : '';
     const groupFooterRight = isPendingTab
       ? `<button type="button" class="btn btn-xs btn-ghost prop-group-action" data-pids="${pidsCsv}" data-action="reject" ${dis}>${items.length}건 거절</button>
@@ -2603,14 +2606,14 @@ function renderProposals() {
           <div class="group-expand-head">
             <button type="button" class="group-expand-btn" data-group-key="${escapeHtml(key)}" aria-expanded="${isExpanded}">
               ${isExpanded ? SVG_CHEVRON_DOWN : SVG_CHEVRON_RIGHT}
-              <span>적용 위치 ${items.length}곳 ${isExpanded ? '접기' : '보기'}</span>
+              <span>적용 위치 ${items.length}곳 ${isExpanded ? '접기' : '펼치기'}</span>
             </button>
-            ${hasHwp ? `<button type="button" class="btn btn-xs btn-ghost group-locate-cycle-btn" data-group-key="${escapeHtml(key)}" data-pids="${pidsCsv}" title="한글에서 각 적용 위치를 순서대로 이동하며 하이라이트합니다">위치 보기 (${nextLocNum}/${items.length})</button>` : ''}
           </div>
           ${membersHtml}
         </div>
         <div class="proposal-actions">
           <div class="proposal-actions-left">
+            ${hasHwp ? `<button type="button" class="btn btn-xs btn-ghost group-locate-cycle-btn" data-group-key="${escapeHtml(key)}" data-pids="${pidsCsv}" title="누를 때마다 다음 적용 위치로 이동합니다">한글에서 위치 보기 ${nextLocNum}/${items.length}</button>` : ''}
             ${groupFooterLeft}
           </div>
           <div class="proposal-actions-right">
@@ -2721,6 +2724,89 @@ async function pollState({ background = false } = {}) {
   }
 }
 
+/** 다른 문서나 검토로 바뀔 때 이전 목록에 딸린 화면 상태를 비운다 */
+function resetDocViewState() {
+  state.editingProposal = null;
+  state.selectedPids.clear();
+  state.proposalFailures.clear();
+  state.expandedGroups.clear();
+  state.groupLocateCursor.clear();
+  state.categoryFilters.clear();
+  state.composerExpandedOverride = null;
+}
+
+function fmtReviewDate(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+async function loadReviews() {
+  const box = $('reviewList');
+  if (!box.childElementCount) box.innerHTML = '<div class="hint">저장된 검토를 불러오는 중...</div>';
+  try {
+    const { reviews } = await api('/api/sidebar/reviews');
+    box.innerHTML = reviews.length
+      ? reviews.map((r) => {
+          const isOpen = r.docId === state.session?.docId;
+          const counts = [`대기 ${r.pending}`, `반영 ${r.applied}`, `거절 ${r.closed}`].join(' · ');
+          return `
+            <div class="review-item" role="listitem">
+              <div class="review-item-body">
+                <div class="review-item-name"${r.sourcePath ? ` title="${escapeHtml(r.sourcePath)}"` : ''}>${escapeHtml(r.name)}</div>
+                <div class="review-item-meta">${escapeHtml(fmtReviewDate(r.updatedAt))} · ${r.running ? '검토 중 · ' : ''}${counts}</div>
+              </div>
+              ${isOpen
+                ? '<span class="badge badge-type">열려 있음</span>'
+                : `<button type="button" class="btn btn-xs btn-secondary review-open-btn" data-doc-id="${escapeHtml(r.docId)}" aria-label="${escapeHtml(r.name)} 검토 열기">열기</button>`}
+            </div>`;
+        }).join('')
+      : '<div class="hint">아직 저장된 검토가 없습니다. AI 검토를 마치면 이곳에 나타납니다.</div>';
+  } catch (e) {
+    box.innerHTML = `<div class="hint">저장된 검토를 불러오지 못했습니다: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function requestOpenReview(docId) {
+  if (state.busy) return undefined;
+  if (!state.session?.hwpPending) return openReview(docId);
+  return showInlineConfirm({
+    containerId: 'reviewOpenConfirm',
+    message: '지금 문서에 아직 한글로 적용하지 못한 수정이 있습니다. 다른 검토를 열면 다시 적용할 수 없습니다. 계속할까요?',
+    confirmLabel: '검토 열기',
+    danger: true,
+    onConfirm: () => openReview(docId),
+  });
+}
+
+async function openReview(docId) {
+  if (state.busy) return;
+  state.busy = true;
+  renderHeader();
+  showAlert('저장된 검토를 여는 중입니다...', 'info', 0);
+  try {
+    const res = await api('/api/sidebar/reviews/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ docId }),
+    });
+    state.session = res.session;
+    resetDocViewState();
+    state.filter = 'pending';
+    setDrawerOpen('reviewsDrawer', false);
+    await pollState();
+    showAlert(res.connected
+      ? `"${res.session.sourceName}" 검토를 열고 한글 문서에 연결했습니다.`
+      : `"${res.session.sourceName}" 검토를 열었습니다. 한글에 반영하려면 한글에서 이 문서를 연 뒤 [문서 불러오기]를 눌러 주세요.`,
+    res.connected ? 'success' : 'info', res.connected ? 4000 : 9000);
+  } catch (e) {
+    showAlert(e.message, 'error');
+  } finally {
+    state.busy = false;
+    renderHeader();
+    renderProposals();
+  }
+}
+
 async function syncFromHangul({ newSession = false } = {}) {
   if (!newSession && state.session?.hwpPending && !window.confirm(
     '한글에 아직 적용되지 않은 수정이 있습니다.\n지금 다시 불러오면 한글의 현재 내용이 기준이 되어 그 수정은 사라집니다.\n\n계속할까요?'
@@ -2745,18 +2831,21 @@ async function syncFromHangul({ newSession = false } = {}) {
     state.editingProposal = null;
     const switchedDoc = Boolean(res.sessionReset || newSession || (prevDocId && prevDocId !== res.session?.docId));
     if (switchedDoc) {
-      state.selectedPids.clear();
-      state.proposalFailures.clear();
-      state.expandedGroups.clear();
-      state.groupLocateCursor.clear();
-      state.categoryFilters.clear();
-      state.composerExpandedOverride = null;
+      resetDocViewState();
     }
     const methodLabel = SYNC_METHOD_LABELS[res.session.syncMethod] || '문서 동기화 완료';
     const resetNote = res.sessionReset && res.resetReason === 'sections-changed'
       ? ' · 구역 구조가 달라 새 검토 세션으로 열었습니다'
       : '';
-    showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다 (${methodLabel}${resetNote}).`, 'success');
+    const prev = res.previousReview;
+    if (prev) {
+      showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다. 이 문서의 지난 검토에 대기 제안 ${prev.pending}건이 남아 있습니다.`, 'success', 15000, {
+        label: '지난 검토 열기',
+        onClick: () => openReview(prev.docId),
+      });
+    } else {
+      showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다 (${methodLabel}${resetNote}).`, 'success');
+    }
     await pollState();
   } catch (e) {
     showAlert(e.message, 'error');
@@ -3755,7 +3844,7 @@ function updatePresetUI() {
 }
 
 function setDrawerOpen(drawerId, open) {
-  const drawers = ['settingsDrawer', 'helpDrawer', 'exceptionsDrawer'];
+  const drawers = ['settingsDrawer', 'helpDrawer', 'reviewsDrawer', 'exceptionsDrawer'];
   for (const id of drawers) {
     const el = $(id);
     if (!el) continue;
@@ -3768,6 +3857,7 @@ function setDrawerOpen(drawerId, open) {
     loadStorageUsage();
   }
   if (open && drawerId === 'exceptionsDrawer') renderExceptionsDrawer();
+  if (open && drawerId === 'reviewsDrawer') loadReviews();
 
   const settingsOpen = !$('settingsDrawer')?.classList.contains('hidden');
   const helpOpen = !$('helpDrawer')?.classList.contains('hidden');
@@ -3775,6 +3865,7 @@ function setDrawerOpen(drawerId, open) {
   $('settingsBtn')?.setAttribute('aria-expanded', String(settingsOpen));
   $('codexChip')?.setAttribute('aria-expanded', String(settingsOpen));
   $('helpToggleBtn')?.setAttribute('aria-expanded', String(helpOpen));
+  $('reviewsBtn').setAttribute('aria-expanded', String(!$('reviewsDrawer').classList.contains('hidden')));
   $('openExceptionsBtn')?.setAttribute('aria-expanded', String(excOpen));
 }
 
@@ -4233,6 +4324,7 @@ $('proposalList').addEventListener('click', async (e) => {
   if (onboardBtn) {
     if (onboardBtn.dataset.onboardAction === 'sync') syncFromHangul({ newSession: false });
     else if (onboardBtn.dataset.onboardAction === 'open-file') $('manualFileInput').click();
+    else if (onboardBtn.dataset.onboardAction === 'reviews') setDrawerOpen('reviewsDrawer', true);
     return;
   }
   if (e.target.closest('#startNewReviewBtn')) {
@@ -4474,6 +4566,12 @@ $('helpToggleBtn').addEventListener('click', () => {
   setDrawerOpen('helpDrawer', isHidden);
 });
 $('closeHelpBtn').addEventListener('click', () => setDrawerOpen('helpDrawer', false));
+$('reviewsBtn').addEventListener('click', () => setDrawerOpen('reviewsDrawer', $('reviewsDrawer').classList.contains('hidden')));
+$('closeReviewsBtn').addEventListener('click', () => setDrawerOpen('reviewsDrawer', false));
+$('reviewList').addEventListener('click', (e) => {
+  const btn = e.target.closest('.review-open-btn');
+  if (btn) requestOpenReview(btn.dataset.docId);
+});
 
 // 표기·문법 예외 규칙 드로어
 const toggleExceptionsDrawer = () => {
@@ -5221,6 +5319,11 @@ document.addEventListener('keydown', (e) => {
       setDrawerOpen('helpDrawer', false);
       return;
     }
+    if (!$('reviewsDrawer').classList.contains('hidden')) {
+      setDrawerOpen('reviewsDrawer', false);
+      $('reviewsBtn').focus();
+      return;
+    }
     if (!$('exceptionsDrawer').classList.contains('hidden')) {
       setDrawerOpen('exceptionsDrawer', false);
       return;
@@ -5239,7 +5342,7 @@ document.addEventListener('keydown', (e) => {
   if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) {
     return;
   }
-  const anyDrawerOpen = ['settingsDrawer', 'helpDrawer', 'exceptionsDrawer'].some(
+  const anyDrawerOpen = ['settingsDrawer', 'helpDrawer', 'reviewsDrawer', 'exceptionsDrawer'].some(
     (id) => !$(id)?.classList.contains('hidden')
   );
   if (anyDrawerOpen) return;

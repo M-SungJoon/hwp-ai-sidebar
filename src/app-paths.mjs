@@ -67,6 +67,7 @@ export const LOG_PATH = path.join(LOG_DIR, 'sidebar.log');
 export const CONFIG_PATH = path.join(DATA_DIR, 'cowork-config.json');
 export const DOCK_STATE_PATH = path.join(DATA_DIR, 'dock-state.json');
 export const HWP_PENDING_PATH = path.join(DATA_DIR, 'hwp-pending.json');
+export const REVIEW_INDEX_PATH = path.join(DATA_DIR, 'review-index.json');
 export const EXCEPTIONS_PATH = path.join(DATA_DIR, 'review-exceptions.json');
 export const AI_SETTINGS_PATH = path.join(DATA_DIR, 'ai-worker-settings.json');
 

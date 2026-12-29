@@ -2123,6 +2123,39 @@ textarea#instructionInput::placeholder {
   font-size: 0.75rem;
 }
 
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.review-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.75rem;
+}
+
+.review-item-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.review-item-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.review-item-meta {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .exception-item-body {
   min-width: 0;
   flex: 1;
@@ -2751,6 +2784,16 @@ textarea#instructionInput::placeholder {
 
 /* Narrow Docked Viewport Adaptation (340px–399px) */
 @media (max-width: 399px) {
+  /* 창 제목에 같은 이름이 있으므로 좁은 폭에서는 상태 칩에 자리를 내준다 */
+  .brand h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   .header {
     padding: 8px 10px 7px;
   }

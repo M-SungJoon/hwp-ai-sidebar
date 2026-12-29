@@ -19,6 +19,7 @@ import {
 import { createHwpSync } from './hwp-sync.mjs';
 import { createStorage } from './storage.mjs';
 import { ensureConfig, startCoreServer } from './core-server.mjs';
+import { createReviewIndex, isSameSource } from './reviews.mjs';
 import { readDockState, writeDockState, readExceptions, writeExceptions, readAiSettings, writeAiSettings } from './settings.mjs';
 import { buildFocusScopePromptBlock, formatExceptionsPromptBlock } from './review-prompt.mjs';
 import { cleanSelText, cpLen, matchSelectionToTarget, buildLocatePlanFromParagraphs } from './locate-plan.mjs';
@@ -45,6 +46,7 @@ import {
   LOG_DIR,
   DOCK_STATE_PATH,
   HWP_PENDING_PATH,
+  REVIEW_INDEX_PATH,
   AI_SETTINGS_PATH,
   ensureDataDirs,
 } from './app-paths.mjs';
@@ -394,53 +396,11 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     res.json(hwp);
   }));
 
-  // 한글에서 현재 문서 스냅샷 추출 → hwpxcowork 문서 생성 또는 갱신
-  app.post('/api/sidebar/sync', wrap((req, res) => hwpSync.exclusive(async () => {
-    const { index = 0, hwnd = 0, saveFirst = false, newSession = false } = req.body || {};
-    const stamp = Date.now();
-    const snapPath = path.join(SNAPSHOT_DIR, `snap_${stamp}.hwpx`);
-    const snap = await snapshotHwpDocument({ outPath: snapPath, index: Number(index) || 0, hwnd: Number(hwnd) || 0, saveFirst: Boolean(saveFirst) });
-    const bytes = fs.readFileSync(snap.outPath);
+  const reviewIndex = createReviewIndex(REVIEW_INDEX_PATH);
+  const listReviews = async () => reviewIndex.list(await coreFetch('/api/docs'));
 
-    const fileName = (snap.sourceName || 'document').replace(/\.hwp$/i, '.hwpx');
-    const encodedName = encodeURIComponent(fileName.endsWith('.hwpx') ? fileName : `${fileName}.hwpx`);
-
-    let doc;
-    let sessionReset = false;
-    let resetReason = '';
-    const createFreshDoc = async () => {
-      const created = await coreFetch('/api/docs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodedName },
-        body: bytes,
-      });
-      session.docId = created.id;
-      return created;
-    };
-
-    if (session.docId && !newSession && session.sourcePath && session.sourcePath === snap.sourcePath) {
-      try {
-        doc = await coreFetch(`/api/docs/${session.docId}/upload`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodedName },
-          body: bytes,
-        });
-      } catch (uploadErr) {
-        const isSectionMismatch = uploadErr?.code === 'SECTIONS'
-          || (uploadErr?.status === 409 && /구역 수가 다른 편집본|SECTIONS/i.test(String(uploadErr?.message || '')));
-        const isDocMissing = uploadErr?.status === 404;
-        if (!isSectionMismatch && !isDocMissing) throw uploadErr;
-        // 구역 수가 달라 기존 문서에 덮어쓸 수 없는 경우(또는 이전 문서가 사라진 경우) 새 검토 세션으로 자동 전환
-        doc = await createFreshDoc();
-        sessionReset = true;
-        resetReason = isSectionMismatch ? 'sections-changed' : 'doc-missing';
-      }
-    } else {
-      doc = await createFreshDoc();
-    }
-    storage.discard(snap.outPath);
-
-    session.title = doc.title || fileName;
+  /** 방금 추출한 한글 문서를 지금 세션(session.docId)의 반영 대상으로 삼는다 */
+  async function connectSnapshot(snap, { index = 0, fileName }) {
     session.sourcePath = snap.sourcePath || '';
     session.sourceName = snap.sourceName || fileName;
     session.sourceExt = snap.sourceExt || '';
@@ -468,8 +428,67 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
 
     // 연결된 한글 문서 창(hwnd)에만 도킹되도록 고정
     writeDockState({ targetHwnd: session.hwnd, targetDocName: session.sourceName });
+    reviewIndex.remember(session.docId, session);
+  }
 
-    res.json({ ok: true, session: sessionView(), snapshot: snap, doc, sessionReset, resetReason });
+  // 한글에서 현재 문서 스냅샷 추출 → hwpxcowork 문서 생성 또는 갱신
+  app.post('/api/sidebar/sync', wrap((req, res) => hwpSync.exclusive(async () => {
+    const { index = 0, hwnd = 0, saveFirst = false, newSession = false } = req.body || {};
+    const stamp = Date.now();
+    const snapPath = path.join(SNAPSHOT_DIR, `snap_${stamp}.hwpx`);
+    const snap = await snapshotHwpDocument({ outPath: snapPath, index: Number(index) || 0, hwnd: Number(hwnd) || 0, saveFirst: Boolean(saveFirst) });
+    const bytes = fs.readFileSync(snap.outPath);
+
+    const fileName = (snap.sourceName || 'document').replace(/\.hwp$/i, '.hwpx');
+    const encodedName = encodeURIComponent(fileName.endsWith('.hwpx') ? fileName : `${fileName}.hwpx`);
+
+    let doc;
+    let isFresh = false;
+    let sessionReset = false;
+    let resetReason = '';
+    const createFreshDoc = async () => {
+      const created = await coreFetch('/api/docs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodedName },
+        body: bytes,
+      });
+      session.docId = created.id;
+      isFresh = true;
+      return created;
+    };
+
+    if (session.docId && !newSession && session.sourcePath && session.sourcePath === snap.sourcePath) {
+      try {
+        doc = await coreFetch(`/api/docs/${session.docId}/upload`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodedName },
+          body: bytes,
+        });
+      } catch (uploadErr) {
+        const isSectionMismatch = uploadErr?.code === 'SECTIONS'
+          || (uploadErr?.status === 409 && /구역 수가 다른 편집본|SECTIONS/i.test(String(uploadErr?.message || '')));
+        const isDocMissing = uploadErr?.status === 404;
+        if (!isSectionMismatch && !isDocMissing) throw uploadErr;
+        // 구역 수가 달라 기존 문서에 덮어쓸 수 없는 경우(또는 이전 문서가 사라진 경우) 새 검토 세션으로 자동 전환
+        doc = await createFreshDoc();
+        sessionReset = true;
+        resetReason = isSectionMismatch ? 'sections-changed' : 'doc-missing';
+      }
+    } else {
+      doc = await createFreshDoc();
+    }
+    storage.discard(snap.outPath);
+
+    session.title = doc.title || fileName;
+    await connectSnapshot(snap, { index, fileName });
+
+    // 새 검토로 시작했는데 같은 파일의 지난 검토에 처리하지 않은 제안이 남아 있으면 알려 준다
+    const previousReview = isFresh
+      ? (await listReviews().catch(() => [])).find((r) => r.docId !== session.docId && r.pending > 0
+        && isSameSource(r, { path: session.sourcePath, name: session.sourceName })) || null
+      : null;
+
+    res.json({ ok: true, session: sessionView(), snapshot: snap, doc, sessionReset, resetReason, previousReview });
   })));
 
   // 테스트/수동 사용을 위해 로컬 .hwpx 파일 직접 업로드도 지원
@@ -490,8 +509,63 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     session.hwnd = 0;
     hwpSync.clear();
     writeDockState({ targetHwnd: 0, targetDocName: '' });
+    reviewIndex.remember(session.docId, session);
     res.json({ ok: true, session: sessionView(), doc });
   }));
+
+  // 저장된 검토 목록과 다시 열기
+  app.get('/api/sidebar/reviews', wrap(async (req, res) => {
+    res.json({ ok: true, reviews: await listReviews() });
+  }));
+
+  app.post('/api/sidebar/reviews/open', wrap((req, res) => hwpSync.exclusive(async () => {
+    const review = (await listReviews()).find((r) => r.docId === req.body?.docId);
+    if (!review) return res.status(404).json({ ok: false, error: '저장된 검토를 찾을 수 없습니다. 목록을 다시 열어 확인해 주세요.' });
+
+    // 그 문서가 한글에 열려 있으면 한글의 현재 내용에 맞춰 이어서 반영할 수 있게 연결한다
+    const hwp = await getHwpStatus().catch(() => null);
+    const matches = (hwp?.instances || []).map((x, index) => ({ ...x, index }))
+      .filter((x) => isSameSource(review, { path: x.docPath, name: x.docName }));
+    const inst = matches.length === 1 || review.sourcePath ? matches[0] : null;
+    if (inst) {
+      const outPath = path.join(SNAPSHOT_DIR, `snap_${Date.now()}.hwpx`);
+      const snap = await snapshotHwpDocument({ outPath, index: inst.index, hwnd: Number(inst.hwnd) || 0, saveFirst: false });
+      const fileName = String(snap.sourceName || review.name).replace(/\.hwp$/i, '.hwpx');
+      try {
+        await coreFetch(`/api/docs/${review.docId}/upload`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodeURIComponent(fileName) },
+          body: fs.readFileSync(snap.outPath),
+        });
+      } catch (err) {
+        if (err.code !== 'SECTIONS') throw err;
+        throw Object.assign(new Error('한글에 열린 문서의 구역 수가 검토할 때와 달라 연결할 수 없습니다. 한글에서 그 문서를 닫고 다시 열면 검토 내용만 볼 수 있습니다.'), { status: 409 });
+      } finally {
+        storage.discard(snap.outPath);
+      }
+      session.docId = review.docId;
+      session.title = review.name;
+      await connectSnapshot(snap, { index: inst.index, fileName });
+    } else {
+      hwpSync.clear();
+      Object.assign(session, {
+        docId: review.docId,
+        title: review.name,
+        sourcePath: review.sourcePath,
+        sourceName: review.name,
+        sourceExt: review.sourceExt,
+        syncMethod: 'manual-upload',
+        syncedAt: new Date().toISOString(),
+        instanceIndex: 0,
+        hwnd: 0,
+        lastBackupPath: '',
+        lastBackupDocId: '',
+        lastBackupSourcePath: '',
+      });
+      writeDockState({ targetHwnd: 0, targetDocName: '' });
+    }
+    res.json({ ok: true, session: sessionView(), connected: Boolean(inst) });
+  })));
 
   // AI 검토 요청 생성 (문서 전체 또는 한글 드래그 선택 영역 + 참고 자료 첨부 + 문장 구성 유지 옵션 지원)
   app.post('/api/sidebar/docs/:id/review', wrap(async (req, res) => {

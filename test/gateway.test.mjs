@@ -141,3 +141,17 @@ test('저장 공간 정리는 지금 문서를 남기고 나머지 검토 기록
   assert.equal((await side('/storage/cleanup', {})).status, 400);
   assert.equal((await side('/storage/cleanup', { days: 1 })).status, 400);
 });
+
+test('저장된 검토를 다시 열면 제안과 처리 상태가 그대로 돌아온다', async () => {
+  const first = await upload();
+  const pids = await propose(first);
+  await side(`/docs/${first}/proposals/batch`, { action: 'reject', pids: [pids[0]] });
+  const before = await statuses(first);
+  await upload(); // 다른 문서로 넘어간다
+  const row = (await side('/reviews')).reviews.find((r) => r.docId === first);
+  assert.deepEqual([row.name, row.pending, row.closed], ['sample.hwpx', pids.length - 1, 1]);
+  const opened = await side('/reviews/open', { docId: first });
+  assert.deepEqual([opened.ok, opened.connected, opened.session.docId], [true, false, first]);
+  assert.deepEqual(await statuses(first), before);
+  assert.equal((await side('/reviews/open', { docId: '없는문서' })).status, 404);
+});

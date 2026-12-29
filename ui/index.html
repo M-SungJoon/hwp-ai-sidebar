@@ -22,6 +22,13 @@
             <span class="chip-dot" id="codexDot" aria-hidden="true"></span>
             <span id="codexLabel">AI 엔진</span>
           </button>
+          <button type="button" class="icon-btn" id="reviewsBtn" aria-label="저장된 검토 열기" aria-expanded="false" aria-controls="reviewsDrawer" title="저장된 검토">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+              <path d="M3 3v5h5"/>
+              <path d="M12 7v5l3 2"/>
+            </svg>
+          </button>
           <button type="button" class="icon-btn" id="dockToggleBtn" aria-label="한글 창 자동 도킹 전환" aria-pressed="true" title="한글 창 자동 도킹 전환">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 17v5"/>
@@ -290,6 +297,21 @@
         </div>
       </div>
     </header>
+
+    <!-- 저장된 검토 드로어 -->
+    <section class="drawer hidden" id="reviewsDrawer" aria-label="저장된 검토">
+      <div class="drawer-header">
+        <strong>저장된 검토</strong>
+        <button type="button" class="icon-btn" id="closeReviewsBtn" aria-label="저장된 검토 닫기">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="drawer-body">
+        <p class="help-text exception-intro">검토한 제안과 처리 상태는 이 PC에 자동으로 저장됩니다. 한글에서 그 문서를 연 뒤 [열기]를 누르면 이어서 반영할 수 있습니다.</p>
+        <div class="inline-confirm hidden" id="reviewOpenConfirm" role="region" aria-label="저장된 검토 열기 확인"></div>
+        <div class="review-list" id="reviewList" role="list"></div>
+      </div>
+    </section>
 
     <!-- 표기·문법 예외 규칙 드로어 -->
     <section class="drawer hidden" id="exceptionsDrawer" aria-label="표기 및 문법 예외 규칙 관리">
@@ -592,6 +614,7 @@
             <div class="onboarding-actions">
               <button type="button" class="btn btn-sm btn-primary" data-onboard-action="sync">문서 불러오기</button>
               <button type="button" class="btn btn-sm btn-secondary" data-onboard-action="open-file">.hwpx 직접 열기</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-onboard-action="reviews">저장된 검토</button>
             </div>
             <div class="empty-safety-note">반영 전 원본 문서는 <code>data/backups/</code>에 자동 백업됩니다.</div>
           </div>
