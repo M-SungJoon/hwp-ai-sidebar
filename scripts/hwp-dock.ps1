@@ -90,6 +90,23 @@ namespace HwpAiSidebar
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int vKey);
 
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowArranged(IntPtr hWnd);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WINDOWPLACEMENT
+        {
+            public int Length;
+            public int Flags;
+            public int ShowCmd;
+            public Point MinPosition;
+            public Point MaxPosition;
+            public RECT NormalPosition;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
         private const uint GW_OWNER = 4;
         private const uint GA_ROOT = 2;
         private const int GWL_STYLE = -16;
@@ -105,21 +122,25 @@ namespace HwpAiSidebar
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_SHOWWINDOW = 0x0040;
         private const uint WM_CLOSE = 0x0010;
+        private const int SW_SHOWNOACTIVATE = 4;
         private const int SW_MAXIMIZE = 3;
         private const int SW_MINIMIZE = 6;
         private const int SW_RESTORE = 9;
 
-        // 옆자리가 모자라 폭을 줄인 한글 창과 원래 크기
+        // 사이드바 자리를 내려고 폭을 줄인 한글 창과 원래 크기
         private sealed class SideFit
         {
             private const int Border = 7;
             private const int MinHwpWidth = 480;
+            private const int MinSidebarWidth = 340;
             private IntPtr hwnd = IntPtr.Zero;
             private RECT original;
             private RECT fitted;
             private string side = "";
             private int width;
             private RECT lastSeen;
+            private int sharedWidth; // 한글이 붙어 있던 자리를 나눠 쓸 때의 사이드바 폭 (0이면 한글 바깥쪽 옆자리)
+            private RECT unshareable; // 최소 폭 때문에 나누지 못한 자리. 같은 자리에서 되풀이하지 않는다
 
             private static bool Near(RECT a, RECT b)
             {
@@ -127,7 +148,70 @@ namespace HwpAiSidebar
                        Math.Abs(a.Top - b.Top) <= 24 && Math.Abs(a.Bottom - b.Bottom) <= 24;
             }
 
-            public void Forget() { hwnd = IntPtr.Zero; }
+            public void Forget() { hwnd = IntPtr.Zero; sharedWidth = 0; unshareable = new RECT(); }
+
+            public int SharedWidth { get { return sharedWidth; } }
+
+            private static bool IsArranged(IntPtr h)
+            {
+                try { return IsWindowArranged(h); }
+                catch (EntryPointNotFoundException) { return false; } // Windows 10 1903 미만
+            }
+
+            // Windows 스냅으로 붙였거나, 화면 옆면에 위아래로 꽉 차게 스냅 비율로 놓인 창인지
+            private static bool IsSnapped(IntPtr h, RECT r, Rectangle work)
+            {
+                if (IsArranged(h)) return true;
+                if (Math.Abs(r.Top - work.Top) > 8 || Math.Abs(r.Bottom - Border - work.Bottom) > 8) return false;
+                int left = r.Left + Border, right = r.Right - Border;
+                if (Math.Abs(left - work.Left) > 8 && Math.Abs(right - work.Right) > 8) return false;
+                foreach (double ratio in new[] { 1 / 4.0, 1 / 3.0, 1 / 2.0, 2 / 3.0, 3 / 4.0 })
+                    if (Math.Abs(right - left - work.Width * ratio) <= 8) return true;
+                return false;
+            }
+
+            // 스냅된 창으로 남아 있으면 다음에 스냅하는 창이 사이드바 자리까지 채우므로 일반 창으로 바꾼다
+            private static void Unsnap(IntPtr h, RECT r)
+            {
+                if (!IsArranged(h)) return;
+                var p = new WINDOWPLACEMENT { Length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)), ShowCmd = SW_SHOWNOACTIVATE, NormalPosition = r };
+                SetWindowPlacement(h, ref p);
+            }
+
+            // 한글이 붙어 있는 자리 안에서 한글과 사이드바를 나눈다. 자리가 좁아 나눌 수 없으면 false
+            private bool Share(IntPtr hwp, ref RECT rect, bool isLeft, int sidebarW)
+            {
+                RECT before = rect;
+                int total = rect.Right - rect.Left - Border * 2;
+                int sideW = Math.Min(sidebarW, total - MinHwpWidth);
+                if (sideW < MinSidebarWidth || rect.Equals(unshareable)) return false;
+
+                RECT next = rect;
+                if (isLeft) next.Left += sideW; else next.Right -= sideW;
+                Unsnap(hwp, next);
+                Move(hwp, next);
+                GetWindowRect(hwp, out rect);
+
+                // 한글이 최소 폭 때문에 덜 줄었으면 사이드바가 그만큼 양보한다
+                int actual = rect.Right - rect.Left;
+                if (actual > next.Right - next.Left)
+                {
+                    sideW = before.Right - before.Left - actual;
+                    if (sideW < MinSidebarWidth)
+                    {
+                        Move(hwp, before);
+                        GetWindowRect(hwp, out rect);
+                        unshareable = rect;
+                        return false;
+                    }
+                    if (isLeft) next.Left = next.Right - actual; else next.Right = next.Left + actual;
+                    Move(hwp, next);
+                    GetWindowRect(hwp, out rect);
+                }
+                original = before;
+                sharedWidth = sideW;
+                return true;
+            }
 
             // 사용자가 그 뒤로 옮기지 않았을 때만 원래 크기로 돌려놓는다
             public void Restore()
@@ -135,7 +219,7 @@ namespace HwpAiSidebar
                 RECT now;
                 if (hwnd != IntPtr.Zero && IsWindow(hwnd) && !IsIconic(hwnd) && !IsZoomed(hwnd) && GetWindowRect(hwnd, out now) && Near(now, fitted))
                     Move(hwnd, original);
-                hwnd = IntPtr.Zero;
+                Forget();
             }
 
             private static void Move(IntPtr h, RECT r)
@@ -143,23 +227,33 @@ namespace HwpAiSidebar
                 SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
 
-            // 최대화하지 않은 한글 옆에 사이드바 자리가 없으면 모자란 만큼 한글 폭을 줄인다
+            // 한쪽에 붙인 한글은 그 자리를 사이드바와 나누고,
+            // 그 밖의 한글은 옆에 사이드바 자리가 없을 때 모자란 만큼만 폭을 줄인다
             public void Apply(IntPtr hwp, ref RECT rect, Rectangle work, bool isLeft, int sidebarW)
             {
                 string wantSide = isLeft ? "left" : "right";
                 bool settled = rect.Equals(lastSeen) && GetAsyncKeyState(0x01) >= 0 && GetAsyncKeyState(0x02) >= 0;
                 lastSeen = rect;
                 if (!settled) return; // 끌거나 크기를 바꾸는 중에는 건드리지 않는다
+                if (!rect.Equals(unshareable)) unshareable = new RECT();
 
+                bool wasShared = false;
                 if (hwnd != IntPtr.Zero)
                 {
-                    if (hwnd != hwp || !Near(rect, fitted)) hwnd = IntPtr.Zero;
+                    if (hwnd != hwp || !Near(rect, fitted)) Forget();
                     else if (side == wantSide && width == sidebarW) return;
                     else
                     {
+                        wasShared = sharedWidth > 0;
                         Restore();
                         GetWindowRect(hwp, out rect);
                     }
+                }
+
+                if ((wasShared || IsSnapped(hwp, rect, work)) && Share(hwp, ref rect, isLeft, sidebarW))
+                {
+                    Remember(hwp, rect, wantSide, sidebarW);
+                    return;
                 }
 
                 int edge = isLeft ? work.Left + sidebarW - Border : work.Right - sidebarW + Border;
@@ -184,8 +278,13 @@ namespace HwpAiSidebar
                     GetWindowRect(hwp, out rect);
                 }
 
-                hwnd = hwp;
                 original = before;
+                Remember(hwp, rect, wantSide, sidebarW);
+            }
+
+            private void Remember(IntPtr hwp, RECT rect, string wantSide, int sidebarW)
+            {
+                hwnd = hwp;
                 fitted = rect;
                 side = wantSide;
                 width = sidebarW;
@@ -464,6 +563,14 @@ namespace HwpAiSidebar
                         targetH = work.Height + 7;
                         actualW = targetW + 14;
                         targetX = isLeft ? (work.Left - 7) : (work.Right - targetW - 7);
+                    }
+                    else if (sideFit.SharedWidth > 0)
+                    {
+                        // 한글과 맞닿게 놓고, 보이지 않는 창 테두리만큼 겹친다
+                        targetY = hwpRect.Top;
+                        targetH = hwpRect.Bottom - hwpRect.Top;
+                        actualW = sideFit.SharedWidth + 14;
+                        targetX = isLeft ? hwpRect.Left - sideFit.SharedWidth : hwpRect.Right - 14;
                     }
                     else
                     {
