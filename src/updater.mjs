@@ -102,8 +102,49 @@ export function cleanupOldUpdateFiles() {
   } catch {}
 }
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 새로 받은 파일은 백신이 검사하는 동안 잠겨 있다. 잠김 오류일 때만 풀릴 때까지 다시 해 본다 */
+async function retryWhileLocked(run, { codes = ['EBUSY'], waitMs = 60_000, stepMs = 500 } = {}) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return await run();
+    } catch (err) {
+      if (!codes.includes(err?.code) || Date.now() + stepMs > deadline) throw err;
+      await wait(stepMs);
+    }
+  }
+}
+
+/** 설치 파일을 실행하고 실제로 시작될 때까지 기다린다 */
+export async function launchInstaller(file, args, options) {
+  try {
+    await retryWhileLocked(() => new Promise((resolve, reject) => {
+      const child = spawn(file, args, { detached: true, stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('spawn', () => { child.unref(); resolve(); });
+    }), options);
+  } catch (err) {
+    if (err?.code === 'EBUSY') {
+      throw new Error('보안 프로그램이 설치 파일을 아직 검사하고 있습니다. 잠시 후 [지금 업데이트]를 다시 눌러 주세요.');
+    }
+    if (err?.code === 'EACCES' || err?.code === 'EPERM') {
+      throw new Error('Windows나 보안 프로그램이 설치 파일 실행을 막았습니다. 보안 담당자에게 확인하거나 릴리스 페이지에서 직접 받아 주세요.');
+    }
+    throw new Error(`설치 파일을 실행하지 못했습니다 (${err?.code || err?.message}). 릴리스 페이지에서 직접 받아 주세요.`);
+  }
+}
+
+async function sha256OfFile(file) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
 export class UpdateManager {
-  constructor({ repo = GITHUB_REPO, currentVersion = APP_VERSION, isInstalled = IS_INSTALLED } = {}) {
+  constructor({ repo = GITHUB_REPO, currentVersion = APP_VERSION, isInstalled = IS_INSTALLED, launch = launchInstaller } = {}) {
+    this._launch = launch;
     this.repo = repo;
     this.currentVersion = normalizeVersion(currentVersion) || '0.1.0';
     this.isInstalled = Boolean(isInstalled);
@@ -298,6 +339,66 @@ export class UpdateManager {
     return this._checkInFlight;
   }
 
+  /** 설치 파일을 받아 검증한 뒤 targetPath 에 둔다. 검증에 실패하면 받은 파일을 지운다 */
+  async _download(asset, expectedHash, partPath, targetPath) {
+    const resp = await fetch(asset.downloadUrl, {
+      headers: { 'User-Agent': `hwp-ai-sidebar/${this.currentVersion}` },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(180_000),
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`설치 파일 다운로드 실패 (HTTP ${resp.status})`);
+    }
+    if (resp.url && !isAllowedDownloadUrl(resp.url)) {
+      throw new Error('리디렉션된 다운로드 주소가 신뢰할 수 있는 GitHub 도메인이 아닙니다.');
+    }
+
+    const totalBytes = Number(resp.headers.get('content-length')) || asset.size || 0;
+    const hash = crypto.createHash('sha256');
+    const out = fs.createWriteStream(partPath);
+    let downloadedBytes = 0;
+
+    try {
+      for await (const chunk of resp.body) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        hash.update(buf);
+        out.write(buf);
+        downloadedBytes += buf.length;
+        const percent = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : null;
+        this.state.progress = { downloadedBytes, totalBytes, percent };
+      }
+      await new Promise((resolve, reject) => {
+        out.on('finish', resolve);
+        out.on('error', reject);
+        out.end();
+      });
+    } catch (streamErr) {
+      try { out.destroy(); } catch {}
+      try { fs.unlinkSync(partPath); } catch {}
+      throw streamErr;
+    }
+
+    // Verify PE header ("MZ")
+    const fd = fs.openSync(partPath, 'r');
+    const magic = Buffer.alloc(2);
+    try {
+      fs.readSync(fd, magic, 0, 2, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (magic[0] !== 0x4d || magic[1] !== 0x5a) {
+      try { fs.unlinkSync(partPath); } catch {}
+      throw new Error('다운로드한 파일이 올바른 Windows 설치 실행 파일이 아닙니다.');
+    }
+
+    if (hash.digest('hex') !== expectedHash) {
+      try { fs.unlinkSync(partPath); } catch {}
+      throw new Error('설치 파일 무결성(SHA-256) 검증에 실패했습니다. 다시 시도해 주세요.');
+    }
+
+    await retryWhileLocked(() => fs.renameSync(partPath, targetPath), { codes: ['EBUSY', 'EPERM', 'EACCES'], waitMs: 15_000 });
+  }
+
   async downloadAndInstall({ onBeforeInstall } = {}) {
     if (!this.repo) {
       throw new Error('GitHub 저장소가 아직 설정되지 않았습니다.');
@@ -332,78 +433,18 @@ export class UpdateManager {
 
       try {
         const expectedHash = await this._expectedSha256(asset);
-        const resp = await fetch(asset.downloadUrl, {
-          headers: { 'User-Agent': `hwp-ai-sidebar/${this.currentVersion}` },
-          redirect: 'follow',
-          signal: AbortSignal.timeout(180_000),
-        });
-        if (!resp.ok || !resp.body) {
-          throw new Error(`설치 파일 다운로드 실패 (HTTP ${resp.status})`);
-        }
-        if (resp.url && !isAllowedDownloadUrl(resp.url)) {
-          throw new Error('리디렉션된 다운로드 주소가 신뢰할 수 있는 GitHub 도메인이 아닙니다.');
-        }
-
-        const totalBytes = Number(resp.headers.get('content-length')) || asset.size || 0;
-        const hash = crypto.createHash('sha256');
-        const out = fs.createWriteStream(partPath);
-        let downloadedBytes = 0;
-
-        try {
-          for await (const chunk of resp.body) {
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            hash.update(buf);
-            out.write(buf);
-            downloadedBytes += buf.length;
-            const percent = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : null;
-            this.state.progress = { downloadedBytes, totalBytes, percent };
-          }
-          await new Promise((resolve, reject) => {
-            out.on('finish', resolve);
-            out.on('error', reject);
-            out.end();
-          });
-        } catch (streamErr) {
-          try { out.destroy(); } catch {}
-          try { fs.unlinkSync(partPath); } catch {}
-          throw streamErr;
-        }
-
-        // Verify PE header ("MZ")
-        const fd = fs.openSync(partPath, 'r');
-        const magic = Buffer.alloc(2);
-        try {
-          fs.readSync(fd, magic, 0, 2, 0);
-        } finally {
-          fs.closeSync(fd);
-        }
-        if (magic[0] !== 0x4d || magic[1] !== 0x5a) {
-          try { fs.unlinkSync(partPath); } catch {}
-          throw new Error('다운로드한 파일이 올바른 Windows 설치 실행 파일이 아닙니다.');
-        }
-
-        if (hash.digest('hex') !== expectedHash) {
-          try { fs.unlinkSync(partPath); } catch {}
-          throw new Error('설치 파일 무결성(SHA-256) 검증에 실패했습니다. 다시 시도해 주세요.');
-        }
-
-        if (fs.existsSync(targetPath)) {
-          try { fs.unlinkSync(targetPath); } catch {}
-        }
-        fs.renameSync(partPath, targetPath);
+        // 지난번에 받아 둔 파일이 온전하면 다시 받지 않는다 (새로 받으면 백신 검사도 처음부터 다시 한다)
+        const reusable = await sha256OfFile(targetPath).then((h) => h === expectedHash, () => false);
+        if (!reusable) await this._download(asset, expectedHash, partPath, targetPath);
 
         this.state.status = 'installing';
-        this.state.progress = { downloadedBytes, totalBytes: totalBytes || downloadedBytes, percent: 100 };
+        this.state.progress = { downloadedBytes: asset.size || 0, totalBytes: asset.size || 0, percent: 100 };
 
         const installerArgs = this.isInstalled
           ? ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', '/RELAUNCH']
           : [];
 
-        const child = spawn(targetPath, installerArgs, {
-          detached: true,
-          stdio: 'ignore',
-        });
-        child.unref();
+        await this._launch(targetPath, installerArgs);
 
         if (this.isInstalled && typeof onBeforeInstall === 'function') {
           onBeforeInstall();
