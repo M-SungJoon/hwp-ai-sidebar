@@ -720,13 +720,37 @@ namespace HwpAiSidebar
             return preferredMatch != IntPtr.Zero ? preferredMatch : fallbackMatch;
         }
 
-        private static bool IsMainHangulWindow(IntPtr hWnd, HashSet<uint> hwpPids)
+        private static IntPtr checkedHwnd = IntPtr.Zero;
+        private static uint checkedPid;
+        private static bool checkedIsHangul;
+
+        // 0.12초마다 불리므로 창이나 프로세스가 바뀔 때만 프로세스 이름을 확인한다
+        private static bool IsHangulProcessWindow(IntPtr hWnd)
+        {
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid == 0) return false;
+            if (hWnd != checkedHwnd || pid != checkedPid)
+            {
+                bool isHangul;
+                try
+                {
+                    using (var p = Process.GetProcessById((int)pid))
+                        isHangul = string.Equals(p.ProcessName, "Hwp", StringComparison.OrdinalIgnoreCase);
+                }
+                catch { return false; } // 막 종료된 프로세스. 다음 차례에 다시 확인한다
+                checkedHwnd = hWnd;
+                checkedPid = pid;
+                checkedIsHangul = isHangul;
+            }
+            return checkedIsHangul;
+        }
+
+        private static bool IsMainHangulWindow(IntPtr hWnd)
         {
             if (hWnd == IntPtr.Zero || !IsWindow(hWnd) || !IsWindowVisible(hWnd)) return false;
 
-            uint pid;
-            GetWindowThreadProcessId(hWnd, out pid);
-            if (!hwpPids.Contains(pid)) return false;
+            if (!IsHangulProcessWindow(hWnd)) return false;
 
             // Exclude owned popups/dialogs/message boxes
             if (GetWindow(hWnd, GW_OWNER) != IntPtr.Zero) return false;
@@ -756,17 +780,6 @@ namespace HwpAiSidebar
             return true;
         }
 
-        private static IntPtr ResolveMainHangulWindow(IntPtr hWnd, HashSet<uint> hwpPids)
-        {
-            IntPtr cur = hWnd;
-            for (int depth = 0; depth < 8 && cur != IntPtr.Zero; depth++)
-            {
-                if (IsMainHangulWindow(cur, hwpPids)) return cur;
-                cur = GetWindow(cur, GW_OWNER);
-            }
-            return IntPtr.Zero;
-        }
-
         private static bool IsHangulForeground(IntPtr fg, IntPtr mainHwpHwnd)
         {
             if (fg == IntPtr.Zero || mainHwpHwnd == IntPtr.Zero) return false;
@@ -787,17 +800,12 @@ namespace HwpAiSidebar
             // No connected Hangul document -> stay as an independent free-floating window
             if (cfg == null || cfg.targetHwnd == 0) return IntPtr.Zero;
 
-            var hwpPids = new HashSet<uint>();
-            foreach (var p in Process.GetProcessesByName("Hwp"))
-                hwpPids.Add((uint)p.Id);
-            if (hwpPids.Count == 0) return IntPtr.Zero;
-
             IntPtr target = new IntPtr(cfg.targetHwnd);
             if (IsWindow(target))
             {
                 IntPtr root = GetAncestor(target, GA_ROOT);
                 if (root != IntPtr.Zero) target = root;
-                if (IsMainHangulWindow(target, hwpPids)) return target;
+                if (IsMainHangulWindow(target)) return target;
             }
 
             return IntPtr.Zero;
