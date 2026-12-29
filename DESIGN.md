@@ -13,9 +13,11 @@
 | Canvas background | `--bg` | `#f6f8fb` | Main scrollable list surface |
 | Card / panel surface | `--surface` | `#ffffff` | Header, footer, drawers, proposal cards |
 | Secondary surface | `--surface-2` | `#f1f5f9` | Doc bar, secondary buttons, subtle badges |
+| Neutral tint | `--surface-3` | `#e2e8f0` | Neutral hover fill, count and extension tags |
 | Structural hairline | `--border` | `#d5dde8` | Non-interactive card/panel dividers only |
 | Interactive control border | `--border-control` | `#64748b` | WCAG SC 1.4.11 (`≥ 3:1`) on inputs, selects, secondary buttons, tabs |
 | Primary text | `--text` | `#0f172a` | `≥ 15:1` on white |
+| Text on filled color | `--on-fill` | `#ffffff` | Label on any solid button, tab, or chip fill |
 | Secondary text | `--text-secondary` | `#334155` | `≥ 10:1` on white |
 | Muted metadata | `--muted` | `#475569` | `≥ 7:1` on white |
 | Primary action | `--primary` / `--primary-hover` | `#2563eb` / `#1d4ed8` | Document sync, review trigger, focus ring |
@@ -23,6 +25,14 @@
 | Apply / success | `--success` / `--success-hover` / `--success-ink` / `--success-bg` | `#15803d` / `#166534` / `#166534` / `#dcfce7` | Proposal apply CTAs, insertion highlights |
 | Danger / deletion | `--danger-ink` / `--danger-bg` / `--danger-border` | `#991b1b` / `#fee2e2` / `#dc2626` | Errors, destructive confirmations, deletion redline |
 | Warning / pending | `--warn-ink` / `--warn-bg` / `--warn-border` | `#92400e` / `#fef3c7` / `#d97706` | Document mismatch, inline confirmation, AI questions |
+| Primary tints | `--primary-wash` / `--primary-tint` / `--primary-ink-strong` | `#f8fbff` / `#dbeafe` / `#1e3a8a` | Selected or located card fill / expanded and hover fill / text on those tints |
+| Soft state surfaces | `--success-soft` / `--danger-soft` / `--warn-soft` | `#f0fdf4` / `#fef2f2` / `#fffbeb` | Alert, banner, and confirmation panel backgrounds; use the `-bg` token for badges and diffs |
+| Diff text | `--success-ink-strong` / `--danger-ink-strong` | `#14532d` / `#7f1d1d` | Text on the insertion / deletion blocks |
+| Tool accent | `--accent-tint` / `--accent-border` / `--accent-ink` | `#e0e7ff` / `#4f46e5` / `#3730a3` | Active utility tools (`묶음`/`예외`/`검색`), group badges |
+
+**Category colors** are not global tokens. Each category has one `--cat-*` block in `ui/styles.css` (`.cat-chip[data-cat="…"], .badge-cat-…`) that drives the chip (rest, hover, active) and the matching card badge. Add or recolor a category only there.
+
+**Shared values, separate roles:** use a token by its role, not because the hex matches. One-off values (tray and tree backgrounds, shadows, status dots) stay literal until the same role appears three times.
 
 ### Contrast & Accessibility Floor
 - All body, label, placeholder, and badge text: **WCAG AA `≥ 4.5:1`**.
