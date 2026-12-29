@@ -87,6 +87,9 @@ namespace HwpAiSidebar
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
         private const uint GW_OWNER = 4;
         private const uint GA_ROOT = 2;
         private const int GWL_STYLE = -16;
@@ -105,6 +108,96 @@ namespace HwpAiSidebar
         private const int SW_MAXIMIZE = 3;
         private const int SW_MINIMIZE = 6;
         private const int SW_RESTORE = 9;
+
+        // 옆자리가 모자라 폭을 줄인 한글 창과 원래 크기
+        private sealed class SideFit
+        {
+            private const int Border = 7;
+            private const int MinHwpWidth = 480;
+            private IntPtr hwnd = IntPtr.Zero;
+            private RECT original;
+            private RECT fitted;
+            private string side = "";
+            private int width;
+            private RECT lastSeen;
+
+            private static bool Near(RECT a, RECT b)
+            {
+                return Math.Abs(a.Left - b.Left) <= 24 && Math.Abs(a.Right - b.Right) <= 24 &&
+                       Math.Abs(a.Top - b.Top) <= 24 && Math.Abs(a.Bottom - b.Bottom) <= 24;
+            }
+
+            public void Forget() { hwnd = IntPtr.Zero; }
+
+            // 사용자가 그 뒤로 옮기지 않았을 때만 원래 크기로 돌려놓는다
+            public void Restore()
+            {
+                RECT now;
+                if (hwnd != IntPtr.Zero && IsWindow(hwnd) && !IsIconic(hwnd) && !IsZoomed(hwnd) && GetWindowRect(hwnd, out now) && Near(now, fitted))
+                    Move(hwnd, original);
+                hwnd = IntPtr.Zero;
+            }
+
+            private static void Move(IntPtr h, RECT r)
+            {
+                SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+
+            // 최대화하지 않은 한글 옆에 사이드바 자리가 없으면 모자란 만큼 한글 폭을 줄인다
+            public void Apply(IntPtr hwp, ref RECT rect, Rectangle work, bool isLeft, int sidebarW)
+            {
+                string wantSide = isLeft ? "left" : "right";
+                bool settled = rect.Equals(lastSeen) && GetAsyncKeyState(0x01) >= 0 && GetAsyncKeyState(0x02) >= 0;
+                lastSeen = rect;
+                if (!settled) return; // 끌거나 크기를 바꾸는 중에는 건드리지 않는다
+
+                if (hwnd != IntPtr.Zero)
+                {
+                    if (hwnd != hwp || !Near(rect, fitted)) hwnd = IntPtr.Zero;
+                    else if (side == wantSide && width == sidebarW) return;
+                    else
+                    {
+                        Restore();
+                        GetWindowRect(hwp, out rect);
+                    }
+                }
+
+                int edge = isLeft ? work.Left + sidebarW - Border : work.Right - sidebarW + Border;
+                if (isLeft ? rect.Left >= edge : rect.Right <= edge) return;
+
+                RECT before = rect;
+                int w = rect.Right - rect.Left;
+                int room = isLeft ? rect.Right - edge : edge - rect.Left;
+                int max = work.Width - sidebarW + Border * 2;
+                int newW = Math.Min(max, Math.Max(room, Math.Min(w, MinHwpWidth)));
+                RECT next = rect;
+                Place(ref next, isLeft, edge, newW);
+                Move(hwp, next);
+                GetWindowRect(hwp, out rect);
+
+                // 한글이 최소 폭 때문에 덜 줄었으면 그 폭 그대로 옆으로 민다
+                int actual = rect.Right - rect.Left;
+                if (actual > newW && actual <= max)
+                {
+                    Place(ref next, isLeft, edge, actual);
+                    Move(hwp, next);
+                    GetWindowRect(hwp, out rect);
+                }
+
+                hwnd = hwp;
+                original = before;
+                fitted = rect;
+                side = wantSide;
+                width = sidebarW;
+                lastSeen = rect;
+            }
+
+            private static void Place(ref RECT r, bool isLeft, int edge, int w)
+            {
+                r.Left = isLeft ? edge : edge - w;
+                r.Right = r.Left + w;
+            }
+        }
 
         private sealed class DockConfig
         {
@@ -190,6 +283,7 @@ namespace HwpAiSidebar
             string lastFittedSide = "";
             int lastFittedWidth = 0;
             RECT lastFittedHwpRect = new RECT();
+            var sideFit = new SideFit();
 
             while (IsWindow(sidebarHwnd))
             {
@@ -234,6 +328,7 @@ namespace HwpAiSidebar
 
                     if (!cfg.enabled)
                     {
+                        sideFit.Restore();
                         if (dockedMaximized && dockedMaximizedHwnd != IntPtr.Zero && IsWindow(dockedMaximizedHwnd) && !IsIconic(dockedMaximizedHwnd))
                         {
                             ShowWindow(dockedMaximizedHwnd, SW_MAXIMIZE);
@@ -254,6 +349,7 @@ namespace HwpAiSidebar
 
                     if (hwpHwnd == IntPtr.Zero || !IsWindow(hwpHwnd))
                     {
+                        sideFit.Restore();
                         if (dockedMaximized && dockedMaximizedHwnd != IntPtr.Zero && IsWindow(dockedMaximizedHwnd) && !IsIconic(dockedMaximizedHwnd))
                         {
                             ShowWindow(dockedMaximizedHwnd, SW_MAXIMIZE);
@@ -278,6 +374,7 @@ namespace HwpAiSidebar
 
                     if (lastHwpHwnd != IntPtr.Zero && lastHwpHwnd != hwpHwnd)
                     {
+                        sideFit.Restore();
                         if (dockedMaximized && dockedMaximizedHwnd == lastHwpHwnd && IsWindow(dockedMaximizedHwnd) && !IsIconic(dockedMaximizedHwnd))
                         {
                             ShowWindow(dockedMaximizedHwnd, SW_MAXIMIZE);
@@ -344,6 +441,7 @@ namespace HwpAiSidebar
                         lastFittedSide = cfg.side;
                         lastFittedWidth = targetW;
                         lastFittedHwpRect = hwpRect;
+                        sideFit.Forget();
                     }
                     else if (dockedMaximized && hwpHwnd == dockedMaximizedHwnd)
                     {
@@ -356,6 +454,8 @@ namespace HwpAiSidebar
                             dockedMaximizedHwnd = IntPtr.Zero;
                         }
                     }
+
+                    if (!dockedMaximized) sideFit.Apply(hwpHwnd, ref hwpRect, work, isLeft, targetW);
 
                     int targetX, targetY, targetH, actualW;
                     if (dockedMaximized && hwpHwnd == dockedMaximizedHwnd)
@@ -414,6 +514,8 @@ namespace HwpAiSidebar
             {
                 try { ShowWindow(dockedMaximizedHwnd, SW_MAXIMIZE); } catch { }
             }
+
+            try { sideFit.Restore(); } catch { }
 
             return 0;
         }
