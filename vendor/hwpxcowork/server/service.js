@@ -68,6 +68,7 @@ import { attachMaxBytes, sizeText, guardLimitsFor } from './upload-limits.js';  
 import { hwpToHwpxIsolated } from './attach-parse.js';
 import { paragraphOpMethods, PARA_TYPES, PARA_TRACK } from './paragraph-ops.js';
 import { trailRemap } from './para-trail.js';
+import { settleBeforeMerge, settleAfterMerge, dropEmptied } from './settle-applied.js';   // [hwp-ai-sidebar] 다시 불러온 본문과 제안 상태 맞추기
 import { collabSafetyMethods, BASE_TEXT_MAX } from './collab-safety.js';   // [hwpx-cowork] 2026-12-16 반영 때 사람 글 지키기·새 문단으로 넣기   // [hwpx-cowork] 2026-12-16 문단 변화 이력 체크포인트(AI 가 읽은 판의 주소 → 지금 주소)
 import { contentMarkdown as contentMarkdownForWorkspace, documentEditHash } from './document-edit.js';
 import { withAiDebug, debugRecord, debugError, debugServiceState } from './ai-debug.js';
@@ -6301,7 +6302,7 @@ export class Service {
   }
 
   /** 편집기에서 돌아온 HWPX 를 문단 글 기준으로 비교해 변경 추적으로 합친다. */
-  async uploadEdited(id, bytes, { baseVersion, user, live = false, agent } = {}) {
+  async uploadEdited(id, bytes, { baseVersion, user, live = false, agent, settle = null } = {}) {
     let edited;
     try { edited = await HwpxDoc.load(bytes); } catch (e) { throw new ServiceError('BAD_FILE', `편집본을 읽지 못했습니다: ${e.message}`); }
     const by = this.authorName(user, agent);
@@ -6316,6 +6317,8 @@ export class Service {
       if (edited.sections.length !== doc.sections.length) {
         throw new ServiceError('SECTIONS', `구역 수가 다른 편집본은 올릴 수 없습니다(지금 ${doc.sections.length}, 편집본 ${edited.sections.length}) — 실시간 편집기에서 구역을 합치거나 나누세요`, 409);
       }
+      // [hwp-ai-sidebar] settle = 한글에 보내지 못한 제안 번호(Set). 한글에서 다시 불러올 때만 — 본문과 제안 상태를 함께 맞춘다
+      const settled = settle ? settleBeforeMerge(this, ctx, edited, settle, by) : null;
       // 편집기 내보내기에 섞여 들어온 XML 금지 제어 문자(U+0001 등)는 빼고 맞춘다(그 글자만 넣는 빈 변경 추적이 생기지 않게)
       const newTexts = {}; edited.sections.forEach((s) => { newTexts[s.index] = s.bodyParas.map((p) => MT.xmlSafe(Section.text(p, 'final'))); });
       const curTexts = {}; doc.sections.forEach((s) => { curTexts[s.index] = s.bodyParas.map((p) => Section.text(p, 'final')); });
@@ -6353,6 +6356,10 @@ export class Service {
         // 실시간 문서의 '고친 글만'(V4 §2.3)이면 만든 변경을 곧바로 수락한다(넣은 문단의 글 변경 포함)
         if (this._liveFinal(meta)) this._resolveIds(ctx, this._createdIds(doc, report), 'accept');
       }
+      if (settled) {
+        settled.returned.push(...settleAfterMerge(this, ctx, by));
+        dropEmptied(this, ctx, report.deleted);
+      }
       const made = [];
       for (const c of conflicts) {
         const ref = `s${c.sec}/p${bodyMap?.[c.sec]?.[c.body] ?? c.body}`;
@@ -6361,12 +6368,12 @@ export class Service {
       // 편집본 올림(실시간 편집이 아닐 때)은 사람용 버전이 오른다(§9.4 upload)
       if (!live) ctx.milestone = { kind: 'upload', note: '편집본 올림' };
       ctx.skipVerify = true; // 사람이 올린 편집본이 기준 — 편집 뒤 검증(server/edit-verify.js)으로 막지 않는다
-      const version = (changed || made.length) ? await this._finish(ctx, live ? '실시간 편집' : '편집본 올림') : meta.version;
-      return { version, report, conflicts: made.map((p) => p.ref), changed, v: ctx.madeMilestone?.v ?? null };
+      const version = (changed || made.length || settled?.returned.length || settled?.kept.length) ? await this._finish(ctx, live ? '실시간 편집' : '편집본 올림') : meta.version;
+      return { version, report, conflicts: made.map((p) => p.ref), changed, v: ctx.madeMilestone?.v ?? null, settled };
     });
     if (out.changed) this.hub.broadcast(id, { type: 'doc', action: 'changed', version: out.version, changed: out.report.changed, inserted: out.report.inserted, deleted: out.report.deleted, by, live, ...(out.v != null ? { v: out.v } : {}) });
     if (out.conflicts.length) this.hub.broadcast(id, { type: 'proposal', action: 'batch', count: out.conflicts.length, by });
-    return { version: out.version, ...(out.v != null ? { v: out.v } : {}), report: out.report, conflicts: out.conflicts };
+    return { version: out.version, ...(out.v != null ? { v: out.v } : {}), report: out.report, conflicts: out.conflicts, ...(out.settled ? { settled: out.settled } : {}) };
   }
 
   /**

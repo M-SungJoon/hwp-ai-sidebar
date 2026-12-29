@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planHwpPatches, resolvePositions } from '../src/hwp-patch-plan.mjs';
 import { createHwpSync } from '../src/hwp-sync.mjs';
+import { widenToWords } from '../src/highlights.mjs';
 import { buildLocatePlanFromParagraphs } from '../src/locate-plan.mjs';
 
 const buildPlan = (paragraphs, { find, ...rest }) => buildLocatePlanFromParagraphs(paragraphs, { text: find, ...rest });
@@ -51,6 +52,7 @@ function setup(texts) {
       return { ok: true, textHash: hash() };
     },
   };
+  h.bridge = bridge;
   h.sync = createHwpSync({ loadCore: async () => structuredClone(h.core), bridge, buildPlan, lateWaitMs: 20, persist: (x) => { h.saved = x && structuredClone(x); } });
   h.begin = () => h.sync.begin({ docId: 'd', target: {}, textHash: hash(), clean: true });
   h.edit = (i, find, replace, pid) => {
@@ -251,4 +253,161 @@ test('한글 명령을 보내기 직전에 저장해 두고, 다 들어가면 �
   await h.push([h.edit(0, '사과', '귤', 1)]);
   assert.deepEqual(h.during.pids, [1]);
   assert.equal(h.saved, null);
+});
+
+/** 문단을 나누는 제안을 엔진에 반영한 것처럼 core 를 만든다 */
+const splitAt = (h, i, first, second) => {
+  const texts = h.core.paragraphs.map((p) => p.text);
+  texts.splice(i, 1, first, second);
+  h.core.paragraphs = paras(...texts);
+};
+
+test('한글을 직접 고친 뒤에는 줄바꿈 제안만 남기고 나머지는 넣는다', async () => {
+  const h = setup(['머리', '사과', '본문 문장', '배', '배', '감']);
+  await h.begin();
+  h.hwp[0] = '머리(직접 수정)';
+  const ops = [h.edit(1, '사과', '귤', 1), { pid: 87, ref: 's0/p2', find: '본문 ', replace: '본문\n' }, h.edit(4, '배', '참외', 3), h.edit(5, '감', '밤', 4)];
+  splitAt(h, 2, '본문', '문장');
+  const res = await h.push(ops, { allowOverwrite: false });
+  assert.equal(res.appliedCount, 3);
+  assert.deepEqual(h.hwp, ['머리(직접 수정)', '귤', '본문 문장', '배', '참외', '밤']);
+  assert.deepEqual(h.sync.pending.pids, [87]);
+  assert.match(h.sync.pending.message, /직접 고친 내용.*다시 불러오기.*#87/);
+  assert.deepEqual(await h.sync.unsent('d'), [87]);
+
+  // 줄바꿈 제안이 남아 있어도 다음 제안은 들어가고, 이미 넣은 것은 다시 보내지 않는다
+  await h.push([h.edit(6, '밤', '대추', 5)]);
+  assert.deepEqual(h.calls.at(-1), ['patch', ['밤→대추']]);
+  assert.deepEqual(h.sync.pending.pids, [87]);
+  await assert.rejects(h.push([]), { code: 'HWP_EDITED' });
+  assert.equal(h.hwp[0], '머리(직접 수정)');
+});
+
+test('직접 고친 내용이 없으면 줄바꿈 제안까지 본문 전체로 한 번에 넣는다', async () => {
+  const h = setup(['사과', '본문 문장']);
+  await h.begin();
+  const ops = [h.edit(0, '사과', '귤', 1), { pid: 2, ref: 's0/p1', find: '본문 ', replace: '본문\n' }];
+  splitAt(h, 1, '본문', '문장');
+  await h.push(ops);
+  assert.deepEqual(h.calls, [['apply', 'replace']]);
+  assert.equal(h.sync.pending, null);
+  h.same();
+});
+
+test('전체 교체를 거절하면 글자만 바꾸는 수정은 넣고 나머지는 남긴다', async () => {
+  const h = setup(['사과', '칸 글']);
+  await h.sync.begin({ docId: 'd', target: {}, textHash: JSON.stringify(h.hwp), clean: false });
+  await assert.rejects(h.push([h.edit(0, '사과', '귤', 1), h.edit(1, '칸 글', '칸\n글', 2)], { allowOverwrite: false }), { code: 'HWP_CONFIRM' });
+  await h.push([], { allowOverwrite: false, textOnly: true });
+  assert.deepEqual(h.hwp, ['귤', '칸 글']);
+  assert.deepEqual(h.sync.pending.pids, [2]);
+  await h.push([]);
+  assert.equal(h.sync.pending, null);
+  h.same();
+});
+
+test('표를 넣는 제안이 막혀도 글 제안은 들어가고 표 제안이 남았다고 알린다', async () => {
+  const h = setup(['사과', '배']);
+  await h.begin();
+  h.hwp[1] = '배(직접 수정)';
+  const op = h.edit(0, '사과', '귤', 1);
+  h.core.paragraphs = [h.core.paragraphs[0], { ref: 's0/p1', text: '' }, { ref: 's0/p1/n0', text: '배' }, { ref: 's0/p2', text: '배' }];
+  h.core.nonText = [7];
+  await h.push([op, { nonText: true, type: 'table' }]);
+  assert.deepEqual(h.hwp, ['귤', '배(직접 수정)']);
+  assert.deepEqual(h.sync.pending.pids, [7]);
+  assert.deepEqual(await h.sync.unsent('d'), [7]);
+});
+
+/** 형광펜까지 흉내 낸다. h.pens = 한글에 칠해진 [문단, 글] */
+function setupPens(texts) {
+  const h = setup(texts);
+  h.pens = [];
+  h.stored = {};
+  h.missPen = () => false;
+  const pen = async ({ marks, erase }) => {
+    h.calls.push([erase ? 'erase' : 'mark', marks.map((m) => m.find)]);
+    return {
+      results: marks.map((m) => {
+        let n = m.occurrence;
+        const i = h.hwp.findIndex((t) => { for (let at = t.indexOf(m.find); at !== -1; at = t.indexOf(m.find, at + m.find.length)) if (--n === 0) return true; return false; });
+        if (i < 0 || h.missPen(m)) return { ok: false };
+        if (erase) h.pens = h.pens.filter(([p, t]) => p !== i || t !== m.find);
+        else h.pens.push([i, m.find]);
+        return { ok: true };
+      }),
+    };
+  };
+  h.sync = createHwpSync({
+    loadCore: async () => structuredClone(h.core),
+    bridge: { ...h.bridge, mark: pen },
+    buildPlan,
+    highlights: { get: (id) => h.stored[id] || [], set: (id, marks) => { h.stored[id] = structuredClone(marks); } },
+  });
+  h.mark = (patches, extra) => h.push(patches, { highlight: true, ...extra });
+  return h;
+}
+
+test('반영한 곳을 어절 단위로 칠하고, 제안별·한 번에 지운다', async () => {
+  const h = setupPens(['맑은 사과를 샀다', '붉은 배가 있다', '감']);
+  await h.begin();
+  const res = await h.mark([h.edit(0, '사과', '귤', 1), h.edit(1, '배', '참외', 2)]);
+  assert.equal(res.highlighted, 2);
+  assert.deepEqual(h.pens.sort(), [[0, '귤를'], [1, '참외가']]);
+  assert.deepEqual(await h.sync.clearMarks({ docId: 'd', pids: [1] }), { cleared: 1, missed: 0 });
+  assert.deepEqual(h.pens, [[1, '참외가']]);
+  await h.sync.clearMarks({ docId: 'd' });
+  assert.deepEqual([h.pens, h.sync.marks, h.stored.d], [[], [], []]);
+  h.same();
+});
+
+test('표시를 끄면 칠하지 않고, 앞서 칠한 자리는 뒤 반영에 맞춰 옮긴다', async () => {
+  const h = setupPens(['가 나 다 라']);
+  await h.begin();
+  await h.mark([h.edit(0, '다', '셋째', 1)]);
+  await h.push([h.edit(0, '가', '첫번째', 2)]);
+  assert.deepEqual(h.sync.marks.map((m) => [m.pid, m.pos, m.text]), [[1, 6, '셋째']]);
+  assert.equal((await h.sync.clearMarks({ docId: 'd', pids: [1] })).cleared, 1);
+  assert.deepEqual(h.pens, []);
+});
+
+test('되돌리기 전에 그 제안의 형광펜을 지우고 새로 칠하지 않는다', async () => {
+  const h = setupPens(['붉은 사과를 샀다']);
+  await h.begin();
+  await h.mark([h.edit(0, '사과', '귤', 1)]);
+  await h.mark([{ ...h.edit(0, '귤', '사과', 1), undo: true }]);
+  assert.deepEqual(h.calls.map((c) => c[0]), ['patch', 'mark', 'erase', 'patch']);
+  assert.deepEqual([h.pens, h.sync.marks], [[], []]);
+  h.same();
+});
+
+test('본문 전체를 바꾼 뒤에는 전에 칠한 곳과 새로 넣은 문단을 함께 칠한다', async () => {
+  const h = setupPens(['붉은 사과를 샀다', '끝']);
+  await h.begin();
+  await h.mark([h.edit(0, '사과', '귤', 1)]);
+  h.pens = []; // 넣는 파일에는 형광펜이 없다
+  h.core.paragraphs = paras('붉은 귤를 샀다', '새 문단입니다', '끝');
+  h.core.nonText = [5];
+  h.core.owners = [{ pid: 5, ref: '', refs: ['s0/p1'], before: null }];
+  await h.mark([{ nonText: true, pid: 5 }]);
+  assert.deepEqual(h.pens.sort(), [[0, '귤를'], [1, '새 문단입니다']]);
+  assert.deepEqual(h.sync.marks.map((m) => m.pid).sort(), [1, 5]);
+});
+
+test('찾지 못한 형광펜은 기록에 남겨 다시 지울 수 있고 반영은 성공으로 둔다', async () => {
+  const h = setupPens(['붉은 사과를 샀다', '배']);
+  await h.begin();
+  h.missPen = (m) => m.find === '참외';
+  const res = await h.mark([h.edit(0, '사과', '귤', 1), h.edit(1, '배', '참외', 2)]);
+  assert.deepEqual([res.appliedCount, res.highlighted, res.highlightMissed, h.sync.pending], [2, 1, 1, null]);
+  h.missPen = () => true;
+  assert.deepEqual(await h.sync.clearMarks({ docId: 'd' }), { cleared: 0, missed: 1 });
+  assert.equal(h.sync.marks.length, 1);
+});
+
+test('공백만 바뀌면 양옆 어절을 칠한다', () => {
+  const at = (text, s, e) => text.slice(...widenToWords(text, s, e));
+  assert.equal(at('이 띄어 쓰기 는', 4, 5), '띄어 쓰기');
+  assert.equal(at('이 띄어쓰기 는', 4, 4), '띄어쓰기');
+  assert.equal(at('가 다', 2, 2), '가 다');
 });

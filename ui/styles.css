@@ -2392,6 +2392,11 @@ textarea#instructionInput::placeholder {
   contain-intrinsic-size: auto 155px;
 }
 
+/* 수정 중인 카드는 높이를 바로 알아야 저장 버튼까지 보이게 맞출 수 있다 */
+.proposal-card.is-editing {
+  content-visibility: visible;
+}
+
 .proposal-card:hover {
   border-color: var(--primary-border);
 }

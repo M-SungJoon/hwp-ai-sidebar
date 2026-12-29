@@ -10,6 +10,7 @@ import {
   snapshotHwpDocument,
   applyHwpxToHwp,
   patchTextInHwp,
+  markInHwp,
   locateTextInHwp,
   getHwpSelection,
   getHwpDocState,
@@ -18,6 +19,7 @@ import {
   stopHwpBridge,
 } from './hwp-bridge.mjs';
 import { createHwpSync } from './hwp-sync.mjs';
+import { createHighlightStore, takeHighlights } from './highlights.mjs';
 import { createStorage } from './storage.mjs';
 import { ensureConfig, startCoreServer } from './core-server.mjs';
 import { createReviewIndex, isSameSource } from './reviews.mjs';
@@ -47,6 +49,7 @@ import {
   LOG_DIR,
   DOCK_STATE_PATH,
   HWP_PENDING_PATH,
+  HIGHLIGHTS_PATH,
   REVIEW_INDEX_PATH,
   AI_SETTINGS_PATH,
   ensureDataDirs,
@@ -187,7 +190,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       }
     },
     buildPlan: (paragraphs, { find, ...rest }) => buildLocatePlanFromParagraphs(paragraphs, { text: find, ...rest }),
-    bridge: { patch: patchTextInHwp, apply: applyHwpxToHwp, docState: getHwpDocState },
+    bridge: { patch: patchTextInHwp, apply: applyHwpxToHwp, docState: getHwpDocState, mark: markInHwp },
+    highlights: createHighlightStore(HIGHLIGHTS_PATH),
     loadCore: async (docId) => {
       const [paras, proposals, memos] = await Promise.all([
         coreFetch(`/api/docs/${docId}/paragraphs`),
@@ -199,6 +203,12 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
         paragraphs: list(paras, 'paragraphs'),
         nonText: list(proposals, 'proposals').filter((p) => p.status === 'applied' && p.type !== 'replace').map((p) => p.pid),
         memoIds: list(memos, 'memos').map((m) => m.id).filter((x) => x != null),
+        owners: list(proposals, 'proposals').filter((p) => p.status === 'applied').map((p) => ({
+          pid: p.pid,
+          ref: String(p.ref || ''),
+          refs: (p.split?.refs?.length ? p.split.refs : [p.insertedRef]).filter(Boolean),
+          before: p.split?.before ?? null,
+        })),
       };
     },
   });
@@ -216,7 +226,12 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     }
   }
 
-  const sessionView = () => ({ ...session, hwpPending: hwpSync.pending });
+  /** 형광펜으로 표시한 곳: 전체 곳 수와 제안 번호. 이 문서가 한글과 연결돼 있을 때만 있다 */
+  const highlightView = () => {
+    const marks = hwpSync.docId === session.docId ? hwpSync.marks : [];
+    return { total: marks.length, pids: [...new Set(marks.map((m) => m.pid).filter((x) => x != null))] };
+  };
+  const sessionView = () => ({ ...session, hwpPending: hwpSync.pending, highlights: highlightView() });
   // 불러온 문서가 있으면 그 한글 창(hwnd)만, 없으면 사용자가 고른 순번의 창을 사용
   const hwpTarget = (index) => ({ index: Number(index) || 0, hwnd: session.hwnd, expectedPath: session.sourcePath });
 
@@ -403,8 +418,38 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   const reviewIndex = createReviewIndex(REVIEW_INDEX_PATH);
   const listReviews = async () => reviewIndex.list(await coreFetch('/api/docs'));
 
+  /**
+   * 한글에서 추출한 본문을 기존 검토 문서에 합치고 제안 상태를 그 본문과 맞춘다. 한글에 들어가지 않은 제안은 대기로 돌아온다.
+   * @returns 문서 요약 + settled { returned: 대기로 돌린 제안, kept: 되돌리지 못해 반영으로 남긴 제안 }
+   */
+  async function uploadSnapshot(docId, fileName, bytes) {
+    const send = (query) => coreFetch(`/api/docs/${docId}/upload${query}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodeURIComponent(fileName) },
+      body: bytes,
+    });
+    const unsent = await hwpSync.unsent(docId).catch(() => []);
+    try {
+      return await send(`?settle=${unsent.join(',')}`);
+    } catch (err) {
+      // 상태를 맞추다 막혀도 불러오기는 되어야 한다. 막힌 거래는 저장되지 않았으므로 본문만 다시 합친다
+      if ([404, 502, 503].includes(err.status) || ['SECTIONS', 'BAD_FILE'].includes(err.code)) throw err;
+      console.error('[settle-applied] 제안 상태를 맞추지 못해 본문만 불러옵니다:', err.message);
+      return send('');
+    }
+  }
+
+  /** 추출한 본문을 읽으면서 사이드바가 칠한 형광펜을 떼어 낸다. 떼지 못해도 불러오기는 되어야 한다 */
+  async function readSnapshot(snap) {
+    const bytes = fs.readFileSync(snap.outPath);
+    return takeHighlights(bytes).catch((err) => {
+      console.error('[highlights] 불러온 문서의 형광펜을 읽지 못했습니다:', err.message);
+      return { bytes, found: [] };
+    });
+  }
+
   /** 방금 추출한 한글 문서를 지금 세션(session.docId)의 반영 대상으로 삼는다 */
-  async function connectSnapshot(snap, { index = 0, fileName }) {
+  async function connectSnapshot(snap, { index = 0, fileName, found = [] }) {
     session.sourcePath = snap.sourcePath || '';
     session.sourceName = snap.sourceName || fileName;
     session.sourceExt = snap.sourceExt || '';
@@ -428,6 +473,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       textHash: snap.textHash || '',
       formatHash: snap.formatHash || '',
       clean: snap.wasModified === false,
+      found,
     });
 
     // 연결된 한글 문서 창(hwnd)에만 도킹되도록 고정
@@ -441,7 +487,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     const stamp = Date.now();
     const snapPath = path.join(SNAPSHOT_DIR, `snap_${stamp}.hwpx`);
     const snap = await snapshotHwpDocument({ outPath: snapPath, index: Number(index) || 0, hwnd: Number(hwnd) || 0, saveFirst: Boolean(saveFirst) });
-    const bytes = fs.readFileSync(snap.outPath);
+    const { bytes, found } = await readSnapshot(snap);
 
     const fileName = (snap.sourceName || 'document').replace(/\.hwp$/i, '.hwpx');
     const encodedName = encodeURIComponent(fileName.endsWith('.hwpx') ? fileName : `${fileName}.hwpx`);
@@ -465,11 +511,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     const sameDoc = isSameSource({ sourcePath: session.sourcePath, name: session.sourceName }, { path: snap.sourcePath, name: snap.sourceName });
     if (session.docId && !newSession && sameDoc) {
       try {
-        doc = await coreFetch(`/api/docs/${session.docId}/upload`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodedName },
-          body: bytes,
-        });
+        doc = await uploadSnapshot(session.docId, fileName.endsWith('.hwpx') ? fileName : `${fileName}.hwpx`, bytes);
       } catch (uploadErr) {
         const isSectionMismatch = uploadErr?.code === 'SECTIONS'
           || (uploadErr?.status === 409 && /구역 수가 다른 편집본|SECTIONS/i.test(String(uploadErr?.message || '')));
@@ -486,7 +528,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     storage.discard(snap.outPath);
 
     session.title = doc.title || fileName;
-    await connectSnapshot(snap, { index, fileName });
+    await connectSnapshot(snap, { index, fileName, found });
 
     // 새 검토로 시작했는데 같은 파일의 지난 검토에 처리하지 않은 제안이 남아 있으면 알려 준다
     const previousReview = isFresh
@@ -494,7 +536,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
         && isSameSource(r, { path: session.sourcePath, name: session.sourceName })) || null
       : null;
 
-    res.json({ ok: true, session: sessionView(), snapshot: snap, doc, sessionReset, resetReason, previousReview });
+    res.json({ ok: true, session: sessionView(), snapshot: snap, doc, sessionReset, resetReason, previousReview, settled: doc.settled });
   })));
 
   // 테스트/수동 사용을 위해 로컬 .hwpx 파일 직접 업로드도 지원
@@ -564,6 +606,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     // 그 문서를 한글에서 찾고, 닫혀 있으면 연다. 한글의 현재 내용에 맞춰 이어서 반영할 수 있게 연결한다
     let inst = await findReviewWindow(review);
     let reason = '';
+    let settled;
+    let found = [];
     if (!inst) ({ inst = null, reason = '' } = await openReviewFile(review, () => cancelled));
     if (cancelled) return;
     if (inst) {
@@ -571,11 +615,9 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       const snap = await snapshotHwpDocument({ outPath, index: inst.index, hwnd: Number(inst.hwnd) || 0, saveFirst: false });
       const fileName = String(snap.sourceName || review.name).replace(/\.hwp$/i, '.hwpx');
       try {
-        await coreFetch(`/api/docs/${review.docId}/upload`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodeURIComponent(fileName) },
-          body: fs.readFileSync(snap.outPath),
-        });
+        const taken = await readSnapshot(snap);
+        found = taken.found;
+        ({ settled } = await uploadSnapshot(review.docId, fileName, taken.bytes));
       } catch (err) {
         if (err.code !== 'SECTIONS') throw err;
         throw Object.assign(new Error('한글에 열린 문서의 구역 수가 검토할 때와 달라 연결할 수 없습니다. 한글에서 그 문서를 닫고 다시 열면 검토 내용만 볼 수 있습니다.'), { status: 409 });
@@ -585,7 +627,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       if (cancelled) return;
       session.docId = review.docId;
       session.title = review.name;
-      await connectSnapshot(snap, { index: inst.index, fileName });
+      await connectSnapshot(snap, { index: inst.index, fileName, found });
     } else {
       hwpSync.clear();
       Object.assign(session, {
@@ -604,8 +646,18 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       });
       writeDockState({ targetHwnd: 0, targetDocName: '' });
     }
-    res.json({ ok: true, session: sessionView(), connected: Boolean(inst), reason });
+    res.json({ ok: true, session: sessionView(), connected: Boolean(inst), reason, settled });
   })));
+
+  function validSelectionSource(source) {
+    return source.docId === session.docId && source.syncedAt === session.syncedAt
+      && session.syncMethod !== 'manual-upload';
+  }
+
+  function staleSelection(res) {
+    return res.status(409).json({ ok: false, code: 'STALE_SELECTION',
+      error: '검토 문서가 바뀌었습니다. 한글에서 선택 영역을 다시 가져와 주세요.' });
+  }
 
   // AI 검토 요청 생성 (문서 전체 또는 한글 드래그 선택 영역 + 참고 자료 첨부 + 문장 구성 유지 옵션 지원)
   app.post('/api/sidebar/docs/:id/review', wrap(async (req, res) => {
@@ -624,6 +676,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     if (!cleanInstruction) {
       return res.status(400).json({ ok: false, error: '검토 지시 내용을 입력해 주세요.' });
     }
+    const source = req.body?.selectionSource;
+    if (source && (source.docId !== req.params.id || !validSelectionSource(source))) return staleSelection(res);
     const activeProvider = normalizeProvider(provider || codex.provider);
     // 문서 내용이 외부 AI 서비스로 나간다는 안내를 서비스마다 한 번 확인받는다
     if (!readAiSettings().transferAck[activeProvider]) {
@@ -702,6 +756,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
 
     let created;
     let targetMode = hasExplicitTarget ? 'range' : (cleanSelected ? 'quoted' : 'document');
+    if (source && !validSelectionSource(source)) return staleSelection(res);
     try {
       created = await coreFetch(`/api/docs/${req.params.id}/requests`, {
         method: 'POST',
@@ -710,6 +765,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       });
     } catch (err) {
       if (hasExplicitTarget && cleanSelected) {
+        if (source && !validSelectionSource(source)) return staleSelection(res);
         targetMode = 'quoted';
         created = await coreFetch(`/api/docs/${req.params.id}/requests`, {
           method: 'POST',
@@ -726,7 +782,15 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   // 한글에서 현재 드래그한 선택 영역 가져오기 + 동기화된 문서 문단(ref) 자동 매칭
   app.post('/api/sidebar/hwp/selection', wrap(async (req, res) => {
     const { index = session.instanceIndex, docId = session.docId } = req.body || {};
+    const source = { docId: session.docId, syncedAt: session.syncedAt };
+    if ((docId || null) !== (source.docId || null) || !validSelectionSource(source)) return staleSelection(res);
     const sel = await getHwpSelection(hwpTarget(index));
+    if (docId && sel.instance) {
+      const sameDocument = session.sourcePath
+        ? path.resolve(session.sourcePath).toLowerCase() === path.resolve(sel.instance.docPath || '').toLowerCase()
+        : !sel.instance.docPath && sel.instance.docName === session.sourceName;
+      if (!sameDocument) return staleSelection(res);
+    }
     if (!sel.hasSelection || !sel.text) {
       return res.json({ ok: true, hasSelection: false, text: '', matched: false, target: null });
     }
@@ -743,10 +807,12 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     }
 
     const decodedText = cleanSelText(sel.text);
+    if (!validSelectionSource(source)) return staleSelection(res);
     const lines = decodedText.split('\n');
     res.json({
       ok: true,
       hasSelection: true,
+      selectionSource: source,
       text: decodedText,
       start: sel.start,
       end: sel.end,
@@ -1284,6 +1350,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       mode,
       kind,
       allowOverwrite: req.body?.allowOverwrite === true,
+      textOnly: req.body?.textOnly === true,
+      highlight: req.body?.highlight === true,
       backup: { backupDir: BACKUP_DIR, skipBackup: hasExistingBackup },
       prepareFull,
     });
@@ -1304,6 +1372,14 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     }
     session.lastAppliedAt = new Date().toISOString();
     res.json({ ok: true, applied, session: sessionView() });
+  }));
+
+  // 반영한 곳에 칠한 형광펜 지우기. pids 가 없으면 모두 지운다
+  app.post('/api/sidebar/docs/:id/highlights/clear', wrap(async (req, res) => {
+    const pids = Array.isArray(req.body?.pids) ? req.body.pids.map(Number).filter(Number.isInteger) : null;
+    if (pids && !pids.length) return res.status(400).json({ ok: false, error: '형광펜을 지울 제안이 없습니다.' });
+    const result = await hwpSync.clearMarks({ docId: req.params.id, pids });
+    res.json({ ok: true, ...result, session: sessionView() });
   }));
 
   // 반영된 HWPX 파일 직접 다운로드 (한글 미연결 시 백업 수단)

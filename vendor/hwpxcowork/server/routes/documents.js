@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { streamFile } from '../upload-limits.js';   // [2026-12-11] 첨부 내려받기는 파일에서 흘려 보낸다
 import { ServiceError } from '../service.js';
+import { parseUnsent } from '../settle-applied.js';   // [hwp-ai-sidebar]
 import { cleanName } from '../mcp.js';
 import { fmtTime } from '../memotext.js';
 import { acceptedEncoding, etagMatches } from '../json-compress.js';
@@ -120,7 +121,8 @@ export function installDocumentRoutes(routeCtx) {
   app.get('/api/docs/:id/history', auth, wrap(async (req, res) => res.json(await service.history(req.params.id))));
   // [버전 저장](V3 §9.4): 지금 기록에 사람용 버전 하나 { note? } → { milestone } / 409 NO_CHANGES — 로그인한 사람 누구나(글을 바꾸지 않음)
   app.post('/api/docs/:id/milestones', auth, wrap(async (req, res) => res.json(await service.saveMilestone(req.params.id, req.body || {}, req.user))));
-  app.put('/api/docs/:id/upload', auth, raw, wrap(async (req, res) => res.json(await service.uploadEdited(req.params.id, bodyBytes(req), { baseVersion: req.query.base, user: req.user, live: req.query.live === '1' }))));
+  app.put('/api/docs/:id/upload', auth, raw, wrap(async (req, res) => res.json(await service.uploadEdited(req.params.id, bodyBytes(req), { baseVersion: req.query.base, user: req.user, live: req.query.live === '1',
+    settle: req.query.settle === undefined ? null : parseUnsent(req.query.settle) }))));   // [hwp-ai-sidebar] settle
   app.post('/api/docs/:id/versions/:n/restore', auth, wrap(async (req, res) => res.json(await service.restoreVersion(req.params.id, Number(req.params.n), req.user))));
 
   // ── 첨부 ──

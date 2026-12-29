@@ -167,3 +167,160 @@ test('저장된 검토를 다시 열면 제안과 처리 상태가 그대로 돌
   assert.match(opened.reason, /문서 불러오기/);
   assert.equal((await side('/reviews/open', { docId: '없는문서' })).status, 404);
 });
+
+/** 한글에서 다시 불러온 것처럼 본문 파일을 합친다 */
+async function reload(id, bytes, unsent = []) {
+  const res = await fetch(`http://127.0.0.1:${gw.corePort}/api/docs/${id}/upload?settle=${unsent.join(',')}`, {
+    method: 'PUT', headers: { Authorization: `Bearer ${gw.token}`, 'Content-Type': 'application/octet-stream', 'x-file-name': 'sample.hwpx' }, body: bytes,
+  });
+  const out = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(out));
+  return { returned: [...out.settled.returned].sort((a, b) => a - b), kept: out.settled.kept };
+}
+const fileOf = async (id) => Buffer.from(await (await fetch(`http://127.0.0.1:${gw.corePort}/api/docs/${id}/file?kind=working`, { headers: { Authorization: `Bearer ${gw.token}` } })).arrayBuffer());
+
+/** 짧아지는 글·늘어나는 글·지우기·문단 나누기·문단 넣기·칸 안 줄바꿈 */
+async function proposeMixed(id) {
+  const all = await paragraphs(id);
+  const body = all.filter((p) => /^s\d+\/p\d+$/.test(p.ref) && p.text.split(' ').length >= 5).slice(0, 5);
+  const cell = all.find((p) => p.ref.includes('/n') && p.text.length >= 4);
+  const word = (p) => p.text.split(' ').find((x) => x.length > 1 && p.text.split(x).length === 2);
+  const list = [
+    { type: 'replace', ref: body[0].ref, find: word(body[0]), replace: `${word(body[0])}(고침)` },
+    { type: 'replace', ref: body[1].ref, find: word(body[1]), replace: `${word(body[1])}\n둘째 줄 ` },
+    { type: 'replace', ref: body[2].ref, find: word(body[2]), replace: '' },
+    { type: 'replace', ref: body[3].ref, find: body[3].text.slice(0, 6), replace: body[3].text.slice(2, 6) },
+    { type: 'insert', afterRef: body[4].ref, text: '새로 넣은 문단입니다.' },
+    { type: 'replace', ref: cell.ref, find: cell.text, replace: `${cell.text}\n칸 둘째 줄` },
+  ];
+  const pids = [];
+  for (const p of list) {
+    const r = await core(`/docs/${id}/proposals`, { rationale: '시험', ...p });
+    assert.ok(r.pid, JSON.stringify(r));
+    pids.push(r.pid);
+  }
+  return pids;
+}
+
+test('한글에 들어가지 않은 반영은 다시 불러올 때 대기로 돌아오고 다시 반영할 수 있다', async () => {
+  const id = await upload();
+  const original = await texts(id);
+  const file = fs.readFileSync(SAMPLE);
+  const pids = await proposeMixed(id);
+  await side(`/docs/${id}/proposals/batch`, { action: 'apply', pids });
+  const applied = await texts(id);
+  const appliedFile = await fileOf(id);
+
+  // 한글에 다 들어갔으면 상태가 그대로다
+  assert.deepEqual(await reload(id, appliedFile), { returned: [], kept: [] });
+  assert.ok(Object.values(await statuses(id)).every((s) => s === 'applied'));
+
+  assert.deepEqual((await reload(id, file)).returned, pids);
+  assert.ok(Object.values(await statuses(id)).every((s) => s === 'pending'));
+  assert.deepEqual(await texts(id), original, '빈 문단이 남지 않는다');
+
+  const again = await side(`/docs/${id}/proposals/batch`, { action: 'apply', pids });
+  assert.deepEqual([again.processed, again.failed], [pids.length, []]);
+  assert.deepEqual(await texts(id), applied);
+  const undo = await side(`/docs/${id}/proposals/batch`, { action: 'undo', pids });
+  assert.deepEqual([undo.processed, undo.failed], [pids.length, []]);
+  assert.deepEqual(await texts(id), original);
+});
+
+test('일부만 한글에 들어갔으면 빠진 제안만 대기로 돌린다', async () => {
+  const id = await upload();
+  const pids = await proposeMixed(id);
+  const inHangul = pids.filter((_, i) => i !== 1 && i !== 2);
+  await side(`/docs/${id}/proposals/batch`, { action: 'apply', pids: inHangul });
+  const partial = await fileOf(id);
+  const partialTexts = await texts(id);
+  await side(`/docs/${id}/proposals/batch`, { action: 'apply', pids: [pids[1], pids[2]] });
+  assert.deepEqual((await reload(id, partial, [pids[1]])).returned, [pids[1], pids[2]]);
+  assert.deepEqual(await texts(id), partialTexts);
+  const st = await statuses(id);
+  for (const pid of pids) assert.equal(st[pid], inHangul.includes(pid) ? 'applied' : 'pending');
+});
+
+test('예전에 상태가 어긋난 채 저장된 검토도 다시 불러오면 바로잡힌다', async () => {
+  const id = await upload();
+  const original = await texts(id);
+  const pids = await proposeMixed(id);
+  await side(`/docs/${id}/proposals/batch`, { action: 'apply', pids });
+  // 0.1.10 까지의 다시 불러오기: 본문만 바뀌고 상태는 반영으로 남는다
+  await fetch(`http://127.0.0.1:${gw.corePort}/api/docs/${id}/upload`, {
+    method: 'PUT', headers: { Authorization: `Bearer ${gw.token}`, 'Content-Type': 'application/octet-stream', 'x-file-name': 'sample.hwpx' }, body: fs.readFileSync(SAMPLE),
+  });
+  assert.ok(Object.values(await statuses(id)).every((s) => s === 'applied'));
+  assert.deepEqual((await reload(id, fs.readFileSync(SAMPLE))).returned, pids);
+  assert.deepEqual(await texts(id), original);
+  const again = await side(`/docs/${id}/proposals/batch`, { action: 'apply', pids });
+  assert.deepEqual([again.processed, again.failed], [pids.length, []]);
+});
+
+test('되돌리기가 한글에 들어가지 않았으면 다시 불러올 때 반영 상태로 맞춘다', async () => {
+  const id = await upload();
+  const [pid] = await proposeMixed(id);
+  await side(`/docs/${id}/proposals/${pid}/apply`, {});
+  const appliedFile = await fileOf(id);
+  const applied = await texts(id);
+  await side(`/docs/${id}/proposals/${pid}/undo`, {});
+  assert.deepEqual(await reload(id, appliedFile, [pid]), { returned: [], kept: [pid] });
+  assert.equal((await statuses(id))[pid], 'applied');
+  assert.deepEqual(await texts(id), applied);
+  assert.equal((await side(`/docs/${id}/proposals/${pid}/undo`, {})).ok, true);
+});
+
+test('나눈 문단에 다른 반영이 겹쳐 있어도 다시 불러오면 모두 대기로 돌아온다', async () => {
+  const id = await upload();
+  const original = await texts(id);
+  const p = (await paragraphs(id)).find((x) => /^s\d+\/p\d+$/.test(x.ref) && x.text.split(' ').length >= 12);
+  const words = [...new Set(p.text.split(' ').filter((w) => w.length > 2 && p.text.split(w).length === 2))];
+  const pids = [];
+  for (const [find, replace] of [[words[0], `${words[0]}(앞)`], [words[2], `${words[2]}\n`], [words[4], `${words[4]}(뒤)`]]) {
+    pids.push((await core(`/docs/${id}/proposals`, { type: 'replace', ref: p.ref, find, replace, rationale: '시험' })).pid);
+  }
+  for (const pid of pids) assert.equal((await side(`/docs/${id}/proposals/${pid}/apply`, {})).ok, true);
+  for (const settleFirst of [true, false]) {
+    if (!settleFirst) await fetch(`http://127.0.0.1:${gw.corePort}/api/docs/${id}/upload`, {
+      method: 'PUT', headers: { Authorization: `Bearer ${gw.token}`, 'Content-Type': 'application/octet-stream', 'x-file-name': 'sample.hwpx' }, body: fs.readFileSync(SAMPLE),
+    });
+    assert.deepEqual((await reload(id, fs.readFileSync(SAMPLE))).returned, pids);
+    assert.deepEqual(await texts(id), original);
+    const again = await side(`/docs/${id}/proposals/batch`, { action: 'apply', pids });
+    assert.deepEqual([again.processed, again.failed], [pids.length, []]);
+  }
+});
+
+test('불러온 파일에서 사이드바가 칠한 형광펜만 떼고, 어느 제안의 것인지 잇는다', async () => {
+  const { takeHighlights, matchFound, HIGHLIGHT_COLOR } = await import('../src/highlights.mjs');
+  const { HwpxContainer } = await import('../vendor/hwpxcowork/engine/container.js');
+  const { HwpxDoc } = await import('../vendor/hwpxcowork/engine/doc.js');
+  const box = await HwpxContainer.load(fs.readFileSync(SAMPLE));
+  const name = box.sectionNames()[0];
+  const xml = box.getText(name);
+  const spots = [...xml.matchAll(/<hp:t>([가-힣]{2,}) ([가-힣]{2,}) [^<]*<\/hp:t>/g)].slice(0, 2);
+  assert.equal(spots.length, 2);
+  const paint = (m, word, color) => m[0].replace(word, `<hp:markpenBegin color="${color}"/>${word}<hp:markpenEnd/>`);
+  box.setText(name, xml.replace(spots[0][0], () => paint(spots[0], spots[0][2], HIGHLIGHT_COLOR)).replace(spots[1][0], () => paint(spots[1], spots[1][1], '#FFFF00')));
+  const { bytes, found } = await takeHighlights(await box.save());
+  const doc = await HwpxDoc.load(bytes);
+  const list = doc.paragraphs({ view: 'final', nested: true });
+  assert.deepEqual(found.map((f) => f.text), [spots[0][2]]);
+  assert.equal(found[0].para.slice(found[0].pos, found[0].pos + found[0].text.length), found[0].text);
+  const after = doc.sections[0].xml;
+  assert.ok(!after.includes(HIGHLIGHT_COLOR) && after.includes('#FFFF00'));
+  assert.equal(after.split('markpenBegin').length, after.split('markpenEnd').length);
+  assert.deepEqual(list.map((p) => p.text), (await HwpxDoc.load(fs.readFileSync(SAMPLE))).paragraphs({ view: 'final', nested: true }).map((p) => p.text));
+
+  const [mark] = matchFound(found, list, [{ pid: 9, ref: 's9/p9', pos: 0, text: '없는 글' }, { pid: 4, ref: 's0/p999', pos: 0, text: spots[0][2] }]);
+  assert.deepEqual([mark.pid, mark.text], [4, spots[0][2]]);
+  const plain = fs.readFileSync(SAMPLE);
+  assert.equal((await takeHighlights(plain)).bytes, plain);
+
+  // 문단 맨 앞부터 칠하면 시작 표시가 글자 묶음(hp:t) 밖에 온다
+  const outer = await HwpxContainer.load(plain);
+  outer.setText(name, xml.replace(spots[0][0], (t) => `<hp:markpenBegin color="${HIGHLIGHT_COLOR}"/>${t.replace(spots[0][1], `${spots[0][1]}<hp:markpenEnd/>`)}`));
+  const again = await takeHighlights(await outer.save());
+  assert.deepEqual(again.found.map((f) => f.text), [spots[0][1]]);
+  assert.equal((await HwpxDoc.load(again.bytes)).sections[0].xml, (await HwpxDoc.load(plain)).sections[0].xml);
+});

@@ -4,6 +4,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { scriptArgs, isScriptBlocked, SCRIPT_BLOCKED_HELP } from './powershell.mjs';
+import { HIGHLIGHT_COLOR } from './highlights.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WORKER_PS1 = path.join(ROOT, 'scripts', 'hwp-bridge-worker.ps1');
@@ -253,6 +254,13 @@ export async function patchTextInHwp({
   if (backupDir) opts['backup-dir'] = backupDir;
   if (skipBackup) opts['skip-backup'] = 'true';
   return runBridge('patch-text', opts, Math.min(240_000, 60_000 + patches.length * 500));
+}
+
+/** 고친 곳에 형광펜을 칠하거나(erase=false) 지운다. 글은 바꾸지 않는다 */
+export async function markInHwp({ marks = [], erase = false, target }) {
+  const opts = { ...targetOpts(target), marks: JSON.stringify(marks), color: HIGHLIGHT_COLOR };
+  if (erase) opts.erase = 'true';
+  return runBridge('mark', opts, Math.min(240_000, 30_000 + marks.length * 500));
 }
 
 export async function locateTextInHwp({

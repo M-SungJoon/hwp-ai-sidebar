@@ -152,7 +152,8 @@ const state = {
   attachExtFilter: 'all',
   attachCollapsedDirs: new Set(),
   folderScan: null,
-  editingProposal: null, // { pid, field: 'replace' | 'text', value: string }
+  editingProposal: null,
+  editDrafts: new Map(), // 실행 중에만 문서·제안별 초안을 보관한다.
   activity: [],
   filter: 'pending',
   scope: 'document', // 'document' | 'selection'
@@ -186,6 +187,7 @@ function loadPrefs() {
     const p = JSON.parse(raw);
     if (p.applyMode === 'replace' || p.applyMode === 'reload') $('applyModeSelect').value = p.applyMode;
     if (typeof p.tracked === 'boolean') $('trackedCheck').checked = p.tracked;
+    if (typeof p.highlight === 'boolean') $('highlightCheck').checked = p.highlight;
     if (typeof p.saveFirst === 'boolean') $('saveFirstCheck').checked = p.saveFirst;
     if (typeof p.singleKeys === 'boolean') $('singleKeysCheck').checked = p.singleKeys;
     if (typeof p.groupDuplicates === 'boolean') state.groupDuplicates = p.groupDuplicates;
@@ -196,6 +198,7 @@ function savePrefs() {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
       applyMode: $('applyModeSelect')?.value || 'replace',
       tracked: Boolean($('trackedCheck')?.checked),
+      highlight: $('highlightCheck').checked,
       saveFirst: Boolean($('saveFirstCheck')?.checked),
       groupDuplicates: Boolean(state.groupDuplicates),
       singleKeys: $('singleKeysCheck').checked,
@@ -241,7 +244,8 @@ function prefersReducedMotion() {
 /** 앞에서부터 지금 쓸 수 있는 첫 요소로 키보드 위치를 옮긴다 */
 function focusFirst(...els) {
   const el = els.find((x) => x?.isConnected && x !== document.body && !x.disabled && x.checkVisibility());
-  el?.focus();
+  // 포커스 둘 곳이 없어 탭으로 돌릴 때는 보던 자리를 떠나지 않는다
+  el?.focus({ preventScroll: el === getActiveTab() });
   return el;
 }
 
@@ -315,13 +319,15 @@ function hideAllInlineConfirms() {
 
 /** 확인창을 닫고 창을 연 버튼으로 키보드 위치를 돌려준다 */
 function closeInlineConfirm() {
-  const opener = pendingConfirm?.opener;
+  const { opener, back } = pendingConfirm || {};
   hideAllInlineConfirms();
+  back?.();
   focusFirst(opener, getActiveTab());
 }
 
 function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass = 'btn-primary', danger = false, extraAction = null, details = [], opener: openerEl = null, onConfirm }) {
   const opener = openerEl || pendingConfirm?.opener || document.activeElement;
+  const prevBack = pendingConfirm?.back;
   hideAllInlineConfirms();
   const box = $(containerId);
   if (!box) return;
@@ -337,6 +343,7 @@ function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass
       <button type="button" class="btn btn-xs btn-ghost inline-confirm-cancel">취소</button>
     </div>
   `;
+  const release = holdListPosition();
   box.classList.remove('hidden');
 
   box.querySelector('.inline-confirm-ok')?.addEventListener('click', async () => {
@@ -350,7 +357,11 @@ function showInlineConfirm({ containerId, message, confirmLabel, confirmBtnClass
     await fn?.();
   });
   box.querySelector('.inline-confirm-cancel')?.addEventListener('click', closeInlineConfirm);
+  // 낮은 창에서는 확인창이 화면 밖에 열려 그리로 옮겨 가므로, 닫을 때 보던 카드로 돌아온다
+  const from = $('mainScroll').scrollTop;
   box.querySelector('.inline-confirm-ok')?.focus();
+  const moved = Math.abs($('mainScroll').scrollTop - from) > 1;
+  pendingConfirm.back = prevBack || (moved ? release : null);
 }
 
 async function api(url, opts = {}) {
@@ -456,6 +467,39 @@ function isDocumentMismatched() {
     return sess.sourceName.toLowerCase() !== inst.docName.toLowerCase();
   }
   return false;
+}
+
+let captureSequence = 0;
+
+function selectionWindowKey() {
+  const inst = getActiveHwpInstance();
+  return inst ? JSON.stringify([inst.hwnd, inst.docId, normalizePathKey(inst.docPath || inst.docName)]) : '';
+}
+
+function clearCapturedSelection() {
+  captureSequence++;
+  state.selection = null;
+  if (pendingConfirm?.targetElId === 'transferConfirm') hideAllInlineConfirms();
+}
+
+function setDocumentSession(next) {
+  const previous = state.session;
+  state.session = next;
+  if (previous?.docId === next?.docId && previous?.syncedAt === next?.syncedAt) return;
+
+  // 처음 불러오기 전에 가져온 선택만 같은 한글 문서에서 이어 쓴다.
+  const selection = state.selection;
+  if (selection && !previous?.docId && next?.docId && next.syncMethod !== 'manual-upload'
+      && selection.windowKey && selection.windowKey === selectionWindowKey() && !isDocumentMismatched()
+      && (!next.hwnd || next.hwnd === getActiveHwpInstance()?.hwnd)) {
+    selection.source = { docId: next.docId, syncedAt: next.syncedAt };
+  } else {
+    clearCapturedSelection();
+  }
+  state.lastSubmission = null;
+  state.lastSubmittedInstruction = '';
+  resetDocViewState();
+  if (next?.syncMethod === 'manual-upload') state.scope = 'document';
 }
 
 function getLatestRequest() {
@@ -770,6 +814,11 @@ function renderComposerCollapse() {
 }
 
 function renderHeader() {
+  keepListPosition(drawHeader);
+}
+
+function drawHeader() {
+  if (state.selection && state.selection.windowKey !== selectionWindowKey()) clearCapturedSelection();
   const instances = state.hwp?.instances || [];
   const inst = getActiveHwpInstance();
   const sess = state.session;
@@ -970,14 +1019,15 @@ function renderHeader() {
   if (capBtn) {
     const hasHwpInst = Boolean(inst);
     const hwpHasSel = Boolean(inst?.hasSelection);
-    const showInDocMode = state.scope === 'document' && hasHwpInst && hwpHasSel;
+    const showInDocMode = !isManual && !mismatch && state.scope === 'document' && hasHwpInst && hwpHasSel;
     capBtn.classList.toggle('hidden', !showInDocMode);
     capBtn.disabled = !hasHwpInst || state.busy;
     capBtn.classList.toggle('has-hwp-sel', hwpHasSel);
   }
+  document.querySelector('#scopeToggle [data-scope="selection"]').disabled = isManual || mismatch;
   const recapBtn = $('recaptureSelectionBtn');
   if (recapBtn) {
-    recapBtn.disabled = !inst || state.busy;
+    recapBtn.disabled = !inst || state.busy || isManual || mismatch;
   }
 
   // 수동 .hwpx 저장 버튼 & 반영 방식 옵션 가시성
@@ -1552,8 +1602,14 @@ function renderActiveRequest() {
         qBox.classList.remove('just-arrived');
         void qBox.offsetWidth;
         qBox.classList.add('just-arrived');
-        qBox.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
-        showAlert('AI가 확인 질문을 보냈습니다. 답변을 선택하거나 입력해 주세요.', 'info', 4500);
+        const showQuestion = () => qBox.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+        // 아래에서 제안을 보는 중이면 화면을 끌어올리지 않고 알림에서 이동하게 한다
+        if (qBox.getBoundingClientRect().bottom <= $('mainScroll').getBoundingClientRect().top) {
+          showAlert('AI가 확인 질문을 보냈습니다. 답해야 검토가 이어집니다.', 'info', 0, { label: '질문 보기', onClick: showQuestion });
+        } else {
+          showQuestion();
+          showAlert('AI가 확인 질문을 보냈습니다. 답변을 선택하거나 입력해 주세요.', 'info', 4500);
+        }
       }
     } else {
       qBox.classList.add('hidden');
@@ -1985,7 +2041,9 @@ function buildGroupedPendingEntries(list) {
   const buckets = new Map();
   const entries = [];
   for (const p of list) {
-    const key = getDuplicateGroupKey(p);
+    // 수정 중인 제안은 입력란이 보이도록 묶지 않는다
+    const editing = Number(state.editingProposal?.pid) === Number(p.pid);
+    const key = editing ? '' : getDuplicateGroupKey(p);
     if (!key) {
       entries.push({ kind: 'single', item: p });
       continue;
@@ -2240,11 +2298,100 @@ function renderProposalFailures(items) {
 }
 
 /** 목록을 다시 그려도 키보드 위치가 사라지지 않게 한다. 보던 카드가 없어졌으면 그 자리에 온 카드로 옮긴다 */
+/**
+ * 화면을 다시 그려도 보던 카드가 움직이지 않게 한다.
+ * 그리기 전에 부르고, 돌려받은 함수를 그린 뒤에 부른다.
+ */
+function holdListPosition() {
+  const list = $('proposalList');
+  const scroller = $('mainScroll');
+  const tab = `${state.session?.docId || ''}|${state.filter}`;
+  const query = String(state.proposalQuery || '').trim();
+  const cats = [...state.categoryFilters].sort().join();
+  const prev = renderCache.listView;
+  renderCache.listView = { tab, query, cats };
+  const first = list.querySelector('.proposal-card');
+  const activeKey = document.activeElement?.closest?.('#proposalList .proposal-card')?.dataset.cardKey;
+  // 탭이나 문서를 바꾸거나 검색·유형을 새로 정하면 목록을 처음부터 본다. 해제할 때는 보던 카드를 이어서 본다
+  const sameView = prev?.tab === tab && (prev.query === query || !query) && (prev.cats === cats || !cats);
+  const cleared = sameView && (prev.query !== query || prev.cats !== cats);
+  if (!sameView || !first || (scroller.scrollTop <= 0 && !activeKey && !cleared)) return () => {};
+
+  const css = getComputedStyle(first);
+  const frame = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+    .reduce((sum, k) => sum + parseFloat(css[k]), 0);
+  const area = scroller.getBoundingClientRect();
+  // 고정된 도구 줄에 가려진 카드는 보이는 것으로 치지 않는다
+  const top = Math.max(area.top, $('proposalsStickyHead').getBoundingClientRect().bottom);
+  const cards = [...list.querySelectorAll('.proposal-card')].map((el) => {
+    const r = el.getBoundingClientRect();
+    return {
+      key: el.dataset.cardKey,
+      top: r.top,
+      visible: r.bottom > top && r.top < area.bottom,
+      height: el.classList.contains('is-editing') ? 0 : r.height - frame,
+      membersTop: el.querySelector('.group-members')?.scrollTop || 0,
+    };
+  });
+
+  return () => {
+    if (renderCache.listView.tab !== tab) return;
+    const next = new Map([...list.querySelectorAll('.proposal-card')].map((c) => [c.dataset.cardKey, c]));
+    if (!first.isConnected) {
+      for (const { key, height, membersTop } of cards) {
+        const el = next.get(key);
+        if (!el) continue;
+        // 화면 밖 카드는 그리지 않으므로(content-visibility) 알고 있던 높이를 넘겨준다
+        if (height > 0) el.style.containIntrinsicHeight = `auto ${height}px`;
+        const members = membersTop && el.querySelector('.group-members');
+        if (members) members.scrollTop = membersTop;
+      }
+    }
+    // 다루던 카드, 첫 줄부터 보이던 카드, 일부만 보이던 카드 순으로 기준을 잡는다
+    const visible = cards.filter((c) => c.visible).sort((x, y) => (x.top < top) - (y.top < top));
+    const active = visible.find((c) => c.key === activeKey);
+    let anchor = active ? (next.has(active.key) ? active : null) : visible.find((c) => next.has(c.key));
+    if (!anchor) {
+      // 처리한 카드가 사라졌으면 다음 카드가 그 자리로 오게 한다
+      const gone = active || visible[0];
+      if (!gone) return;
+      const at = cards.indexOf(gone);
+      const near = cards.slice(at + 1).find((c) => next.has(c.key)) || cards.slice(0, at).reverse().find((c) => next.has(c.key));
+      if (!near) return;
+      anchor = { key: near.key, top: Math.max(gone.top, top) };
+    }
+    const el = next.get(anchor.key);
+    const align = () => {
+      const moved = el.getBoundingClientRect().top - anchor.top;
+      // 움직이지 않았는데 값을 쓰면 진행 중인 부드러운 스크롤이 멈춘다
+      if (Math.abs(moved) >= 0.5) scroller.scrollTop += moved;
+    };
+    align();
+    // 처음 그리는 카드는 화면에 들어온 뒤에야 높이가 정해지므로 몇 프레임 동안 다시 맞춘다
+    const known = new Set(cards.map((c) => c.key));
+    if ([...next.keys()].every((key) => known.has(key))) return;
+    let frames = 4;
+    const settle = () => {
+      if (!el.isConnected) return;
+      align();
+      if (--frames > 0) requestAnimationFrame(settle);
+    };
+    requestAnimationFrame(settle);
+  };
+}
+
+/** 목록 위쪽이나 상단 영역의 높이가 바뀌는 그리기를 감싼다 */
+function keepListPosition(draw) {
+  const release = holdListPosition();
+  draw();
+  release();
+}
+
 function renderProposals() {
   const list = $('proposalList');
   const active = document.activeElement;
   if (active === list || !list.contains(active)) {
-    renderProposalList();
+    keepListPosition(renderProposalList);
     return;
   }
   const controlId = (el) => el.id || [el.className, el.dataset.action, el.dataset.pid].join('|');
@@ -2252,17 +2399,17 @@ function renderProposals() {
   const index = card ? [...list.querySelectorAll('.proposal-card')].indexOf(card) : 0;
   const control = controlId(active);
   const caret = active.tagName === 'TEXTAREA' ? [active.selectionStart, active.selectionEnd] : null;
-  // 마우스로 누른 때에는 다음 카드로 옮기면서 화면이 움직이지 않게 한다
-  const opts = { preventScroll: !active.matches(':focus-visible') };
+  const byKeyboard = active.matches(':focus-visible');
 
-  renderProposalList();
+  keepListPosition(renderProposalList);
   if (active.isConnected && !active.disabled) return;
 
   const cards = [...list.querySelectorAll('.proposal-card')];
   const same = card ? cards.find((c) => c.dataset.cardKey === card.dataset.cardKey) : null;
   const twin = same && [...same.querySelectorAll('button, input, textarea')].find((el) => !el.disabled && controlId(el) === control);
   const target = twin || same || cards[Math.min(index, cards.length - 1)];
-  if (target) target.focus(opts);
+  // 같은 카드에 머물거나 마우스로 누른 때에는 포커스 때문에 화면이 움직이지 않게 한다
+  if (target) target.focus({ preventScroll: Boolean(same) || !byKeyboard });
   else focusFirst($('startNewReviewBtn'), getActiveTab());
   if (caret && twin) twin.setSelectionRange(...caret);
 }
@@ -2288,6 +2435,44 @@ function renderConnectHint(hasHwp, itemCount, appliedCount) {
       : '직접 연 문서라 한글에서 위치를 볼 수 없습니다. 같은 문서를 한글에서 열면 연결할 수 있습니다.';
   $('connectHwpBtn').classList.toggle('hidden', !canConnect);
   $('connectHwpBtn').disabled = state.busy;
+}
+
+/** 이 제안들이 한글에 형광펜으로 표시돼 있는지 */
+const hasHighlight = (pids) => pids.some((pid) => state.session?.highlights?.pids.includes(Number(pid)));
+
+/** 반영 탭에서 남은 형광펜 수를 알리고 한 번에 지우게 한다 */
+function renderHighlightHint(mismatch) {
+  const total = state.session?.highlights?.total || 0;
+  $('highlightHint').classList.toggle('hidden', state.filter !== 'applied' || !total);
+  $('highlightHintText').textContent = `한글에 형광펜으로 표시한 곳이 ${total}군데 있습니다.`;
+  $('clearHighlightsBtn').disabled = state.busy || mismatch;
+}
+
+/** 한글에 칠한 형광펜을 지운다. pids 가 없으면 모두 */
+async function clearHighlights(pids = null) {
+  if (!state.session?.docId || state.busy) return;
+  state.busy = true;
+  renderProposals();
+  let notice;
+  try {
+    const res = await api(`/api/sidebar/docs/${state.session.docId}/highlights/clear`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(pids ? { pids } : {}),
+    });
+    setDocumentSession(res.session);
+    notice = res.missed
+      ? [`형광펜 ${res.cleared}군데를 지웠습니다. ${res.missed}군데는 한글에서 위치를 확인하지 못했습니다. [다시 불러오기] 후 다시 지워 주세요.`, 'info', 0]
+      : [`형광펜 ${res.cleared}군데를 지웠습니다.`, 'success', 3000];
+  } catch (e) {
+    notice = [e.message, 'error'];
+  } finally {
+    state.busy = false;
+    renderHeader();
+    renderProposals();
+    if (isFocusLost()) focusFirst(getActiveTab());
+    showAlert(...notice);
+  }
 }
 
 /** 대기 중인 제안이 하나도 없을 때, 마지막 검토가 어떻게 끝났는지 알린다. 알릴 것이 없으면 빈 글 */
@@ -2406,6 +2591,7 @@ function renderProposalList() {
   }
 
   renderConnectHint(hasHwp, totalInTab, applied.length);
+  renderHighlightHint(mismatch);
 
   // 사라진 유형의 필터가 위에서 정리됐을 수 있으므로 버튼 범위를 다시 맞춘다
   renderBulkActions();
@@ -2413,7 +2599,7 @@ function renderProposalList() {
   const filteredList = state.filter === 'memos'
     ? []
     : rawList.filter((p) => matchesProposalCategory(p) && matchesProposalQuery(p, query));
-  const useGrouping = state.filter !== 'memos' && state.groupDuplicates && !state.editingProposal;
+  const useGrouping = state.filter !== 'memos' && state.groupDuplicates;
   const displayGrouped = useGrouping ? buildGroupedPendingEntries(filteredList) : null;
 
   // 표시 항목 전체 선택 체크박스 상태 동기화
@@ -2473,6 +2659,12 @@ function renderProposalList() {
       ]);
 
   const proposalsSig = JSON.stringify([
+    state.session?.hwpPending,
+    state.session?.highlights,
+    state.session?.lastBackupPath,
+    state.session?.lastBackupDocId,
+    state.session?.syncMethod,
+    hasHwp,
     state.filter,
     state.session?.docId || '',
     canLocate,
@@ -2565,6 +2757,10 @@ function renderProposalList() {
     return;
   }
 
+  const unmarkButton = (pids, subject) => (hasHighlight(pids)
+    ? `<button type="button" class="btn btn-xs btn-ghost prop-unmark" data-pids="${pids.join(',')}" ${ariaFor('형광펜 지우기', subject)} ${state.busy || mismatch ? 'disabled' : ''}>형광펜 지우기</button>`
+    : '');
+
   const renderSingleCard = (p) => {
     const badgeInfo = getProposalBadgeInfo(p);
     const rawRef = p.ref || p.afterRef || '';
@@ -2643,6 +2839,7 @@ function renderProposalList() {
           <div class="proposal-actions-left">
             ${loc.primary && canLocate ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${p.pid}" data-ref="${escapeHtml(rawRef)}" data-text="${escapeHtml(loc.primary)}" data-alt-text="${escapeHtml(loc.fallback)}" ${ariaFor('한글에서 위치 보기', subject)}>한글에서 위치 보기</button>` : ''}
             ${exceptBtn}
+            ${p.status === 'applied' ? unmarkButton([p.pid], subject) : ''}
           </div>
           <div class="proposal-actions-right">
             ${actionButtons}
@@ -2698,6 +2895,7 @@ function renderProposalList() {
               </div>
               <div class="group-member-btns">
                 ${mLoc.primary && canLocate ? `<button type="button" class="btn btn-xs btn-ghost locate-btn" data-pid="${m.pid}" data-ref="${escapeHtml(mRawRef)}" data-text="${escapeHtml(mLoc.primary)}" data-alt-text="${escapeHtml(mLoc.fallback)}" ${ariaFor('위치 보기', mSubject)}>위치 보기</button>` : ''}
+                ${isAppliedTab ? unmarkButton([m.pid], mSubject) : ''}
                 ${mActions}
               </div>
             </div>`;
@@ -2713,7 +2911,7 @@ function renderProposalList() {
     const cycleText = `한글에서 위치 보기 ${nextLocNum}/${items.length}`;
     const groupFooterLeft = isPendingTab
       ? `<button type="button" class="btn btn-xs btn-ghost prop-except-btn" data-pids="${pidsCsv}" data-find="${escapeHtml(findStr)}" data-replace="${escapeHtml(repStr)}" title="이 표기를 예외로 등록하고 일치하는 ${items.length}건을 모두 제외합니다" ${ariaFor('표기 예외', subject)} ${dis}>표기 예외</button>`
-      : '';
+      : isAppliedTab ? unmarkButton(pids, subject) : '';
     const groupFooterRight = isPendingTab
       ? `<button type="button" class="btn btn-xs btn-ghost prop-group-action" data-pids="${pidsCsv}" data-action="reject" ${ariaFor(`${items.length}건 거절`, subject)} ${dis}>${items.length}건 거절</button>
          <button type="button" class="btn btn-xs btn-success prop-group-action" data-pids="${pidsCsv}" data-action="apply" ${ariaFor(`${items.length}건 반영`, subject)} ${applyDis}>${items.length}건 반영</button>`
@@ -2791,9 +2989,11 @@ async function pollState({ background = false } = {}) {
   clearTimeout(pollTimer);
   pollTimer = null;
   try {
+    const beforePoll = state.session;
     const s = await api('/api/sidebar/state');
+    if (beforePoll !== state.session) return;
     state.hwp = s.hwp;
-    state.session = s.session;
+    setDocumentSession(s.session);
     state.codex = s.codex;
     if (Array.isArray(s.aiProviders) && s.aiProviders.length) {
       state.aiProviders = s.aiProviders.map((p) => {
@@ -2813,6 +3013,7 @@ async function pollState({ background = false } = {}) {
 
     if (state.session?.docId) {
       const snap = await api(`/api/sidebar/docs/${state.session.docId}/snapshot-state`);
+      if (state.session !== s.session) return;
       state.doc = snap.doc;
       state.requests = snap.requests || [];
       state.proposals = snap.proposals || [];
@@ -2832,9 +3033,10 @@ async function pollState({ background = false } = {}) {
     state.pollFailCount = 0;
     renderHeader();
     renderUpdateUI();
-    renderActiveRequest();
+    keepListPosition(renderActiveRequest);
     renderExceptionsDrawer();
     if (!state.editingProposal) {
+      restorePendingDraft();
       renderProposals();
     } else {
       updateProposalCounts();
@@ -2934,15 +3136,14 @@ async function openReview(docId) {
       body: JSON.stringify({ docId }),
       signal: ctrl.signal,
     });
-    state.session = res.session;
-    resetDocViewState();
+    setDocumentSession(res.session);
     state.filter = 'pending';
     setDrawerOpen('reviewsDrawer', false);
     await pollState();
     showAlert(res.connected
-      ? `"${res.session.sourceName}" 검토를 열고 한글 문서에 연결했습니다.`
+      ? `"${res.session.sourceName}" 검토를 열고 한글 문서에 연결했습니다.${settledNote(res.settled)}`
       : `"${res.session.sourceName}" 검토 내용만 열었습니다. ${res.reason}`,
-    res.connected ? 'success' : 'info', res.connected ? 4000 : 15000);
+    res.connected && !settledNote(res.settled) ? 'success' : 'info', res.connected && !settledNote(res.settled) ? 4000 : 15000);
   } catch (e) {
     if (ctrl.signal.aborted) showAlert('검토 열기를 취소했습니다. 한글에서는 문서가 그대로 열릴 수 있습니다.', 'info');
     else showAlert(e.message, 'error');
@@ -2959,9 +3160,19 @@ async function openReview(docId) {
   }
 }
 
+/** 다시 불러온 한글 본문에 맞춰 상태가 바뀐 제안을 알리는 문구 */
+function settledNote(settled) {
+  const back = settled?.returned || [];
+  const kept = settled?.kept || [];
+  const parts = [];
+  if (back.length) parts.push(` 한글 본문에 없는 제안 ${back.length}건(${summarizePids([...back].sort((a, b) => a - b))})을 대기로 되돌렸습니다. 다시 반영할 수 있습니다.`);
+  if (kept.length) parts.push(` 한글 본문에 남아 있는 제안 ${kept.length}건(${summarizePids([...kept].sort((a, b) => a - b))})은 반영 상태로 맞췄습니다.`);
+  return parts.join('');
+}
+
 async function syncFromHangul({ newSession = false } = {}) {
   if (!newSession && state.session?.hwpPending && !window.confirm(
-    '한글에 아직 적용되지 않은 수정이 있습니다.\n지금 다시 불러오면 한글의 현재 내용이 기준이 되어 그 수정은 사라집니다.\n\n계속할까요?'
+    '한글에 아직 적용되지 않은 수정이 있습니다.\n지금 다시 불러오면 한글의 현재 내용이 기준이 되고, 한글에 없는 제안은 대기 목록으로 돌아옵니다.\n\n계속할까요?'
   )) return;
   state.busy = true;
   $('syncBtn').disabled = true;
@@ -2978,13 +3189,8 @@ async function syncFromHangul({ newSession = false } = {}) {
         newSession,
       }),
     });
-    const prevDocId = state.session?.docId || '';
-    state.session = res.session;
-    state.editingProposal = null;
-    const switchedDoc = Boolean(res.sessionReset || newSession || (prevDocId && prevDocId !== res.session?.docId));
-    if (switchedDoc) {
-      resetDocViewState();
-    }
+    setDocumentSession(res.session);
+    const settled = settledNote(res.settled);
     const methodLabel = SYNC_METHOD_LABELS[res.session.syncMethod] || '문서 동기화 완료';
     const resetNote = res.sessionReset && res.resetReason === 'sections-changed'
       ? ' · 구역 구조가 달라 새 검토 세션으로 열었습니다'
@@ -2996,7 +3202,7 @@ async function syncFromHangul({ newSession = false } = {}) {
         onClick: () => openReview(prev.docId),
       });
     } else {
-      showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다 (${methodLabel}${resetNote}).`, 'success');
+      showAlert(`"${res.session.sourceName}" 문서를 불러왔습니다 (${methodLabel}${resetNote}).${settled}`, settled ? 'info' : 'success', settled ? 15000 : undefined);
     }
     await pollState();
   } catch (e) {
@@ -3010,6 +3216,9 @@ async function syncFromHangul({ newSession = false } = {}) {
 }
 
 async function captureSelection({ silentEmpty = false } = {}) {
+  if (state.session?.syncMethod === 'manual-upload' || isDocumentMismatched()) return false;
+  const sequence = ++captureSequence;
+  const windowKey = selectionWindowKey();
   const btn = $('captureSelectionBtn');
   if (btn) btn.disabled = true;
   try {
@@ -3021,6 +3230,7 @@ async function captureSelection({ silentEmpty = false } = {}) {
         docId: state.session?.docId || null,
       }),
     });
+    if (sequence !== captureSequence || windowKey !== selectionWindowKey()) return false;
     if (!res.hasSelection || !res.text) {
       if (!silentEmpty) {
         showAlert('한글에서 드래그된 영역이 없습니다. 한글 본문에서 문장을 드래그한 뒤 다시 눌러 주세요.', 'info', 4500);
@@ -3028,6 +3238,8 @@ async function captureSelection({ silentEmpty = false } = {}) {
       return false;
     }
     state.selection = {
+      source: res.selectionSource || { docId: state.session?.docId, syncedAt: state.session?.syncedAt },
+      windowKey,
       text: res.text,
       matched: Boolean(res.matched),
       target: res.target || null,
@@ -3062,7 +3274,7 @@ async function ensureDocForAttachment() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ index: state.selectedInstanceIndex, saveFirst }),
     });
-    state.session = res.session;
+    setDocumentSession(res.session);
     return state.session.docId;
   }
   throw new Error('먼저 한글 문서를 열거나 [.hwpx 직접 열기]로 문서를 불러와 주세요.');
@@ -3279,17 +3491,45 @@ async function removeAttachmentsBatch(aids, label = '') {
   }
 }
 
+function draftKey(pid) {
+  return JSON.stringify([state.session?.docId, Number(pid)]);
+}
+
+function discardCurrentDraft() {
+  if (state.editingProposal) state.editDrafts.delete(draftKey(state.editingProposal.pid));
+  state.editingProposal = null;
+}
+
+function restorePendingDraft() {
+  if (state.filter !== 'pending' || state.editingProposal || !state.editDrafts.size) return;
+  for (const draft of [...state.editDrafts.values()].reverse()) {
+    if (draft.docId !== state.session?.docId) continue;
+    const p = state.proposals.find((item) => Number(item.pid) === Number(draft.pid));
+    if (p && isEditableProposal(p) && draft.original === (p[draft.field] ?? '')) {
+      state.editingProposal = draft;
+      return;
+    }
+  }
+}
+
 function startEditProposal(pid) {
   const p = (state.proposals || []).find((x) => Number(x.pid) === Number(pid));
   if (!p || !isEditableProposal(p)) return;
   const field = p.type === 'insert' ? 'text' : 'replace';
   const value = p.type === 'insert' ? (p.text || '') : (p.replace ?? '');
-  state.editingProposal = { pid: p.pid, field, value };
+  const draft = state.editDrafts.get(draftKey(pid));
+  state.editingProposal = draft && draft.original === value
+    ? draft
+    : { docId: state.session.docId, pid: p.pid, field, value, original: value };
   renderProposals();
   const ta = $('proposalEditTextarea');
   if (ta) {
-    ta.focus();
+    ta.focus({ preventScroll: true });
     ta.setSelectionRange(ta.value.length, ta.value.length);
+    // 입력란과 저장 버튼이 화면 아래로 가려질 때만, 가려진 만큼 올린다
+    const scroller = $('mainScroll');
+    const hidden = ta.closest('.proposal-card').getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom + 8;
+    if (hidden > 0) scroller.scrollTop += hidden;
   }
 }
 
@@ -3300,7 +3540,9 @@ async function saveEditedProposal(pid, { applyAfter = false } = {}) {
   }
   const ta = $('proposalEditTextarea');
   const nextVal = ta ? ta.value : state.editingProposal.value;
-  const field = state.editingProposal.field;
+  const editing = state.editingProposal;
+  const key = draftKey(pid);
+  const field = editing.field;
   const p = (state.proposals || []).find((x) => Number(x.pid) === Number(pid));
   const unchanged = p && ((field === 'replace' ? (p.replace ?? '') : (p.text ?? '')) === nextVal);
 
@@ -3322,14 +3564,15 @@ async function saveEditedProposal(pid, { applyAfter = false } = {}) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      state.editingProposal = null;
+      state.editDrafts.delete(key);
+      if (state.editingProposal === editing) state.editingProposal = null;
       const shouldSyncHwp = Boolean(getActiveHwpInstance() && state.session.syncMethod !== 'manual-upload');
       if (shouldSyncHwp) {
         try {
           const locate = buildPostApplyLocate(p, { action: 'apply', overrideText: nextVal });
           const patches = [buildTextPatchFromProposal(p, { action: 'apply', overrideText: nextVal })].filter(Boolean);
-          await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
-          showAlert(`제안 #${pid}을 수정 후 한글 문서에 바로 반영했습니다.${hwpPendingNote()}`, hwpPendingNote() ? 'info' : 'success', hwpPendingNote() ? 8000 : 3500);
+          const pushed = await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
+          showAlert(`제안 #${pid}을 수정 후 한글 문서에 바로 반영했습니다.${highlightNote(pushed)}${hwpPendingNote()}`, hwpPendingNote() ? 'info' : 'success', hwpPendingNote() ? 8000 : 3500);
         } catch (hwpErr) {
           showAlert(`제안 #${pid} 수정·반영은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
         }
@@ -3337,7 +3580,8 @@ async function saveEditedProposal(pid, { applyAfter = false } = {}) {
         showAlert(`제안 #${pid}을 수정 후 반영했습니다. 하단 [.hwpx 저장]으로 내려받을 수 있습니다.`, 'success', 4000);
       }
     } else {
-      state.editingProposal = null;
+      state.editDrafts.delete(key);
+      if (state.editingProposal === editing) state.editingProposal = null;
       showAlert(`제안 #${pid} 내용을 저장했습니다.`, 'success', 2500);
     }
     await pollState();
@@ -3407,6 +3651,7 @@ async function submitReview() {
     if (state.scope === 'selection' && state.selection?.text) {
       if (state.selection.target) payload.target = state.selection.target;
       payload.selectedText = state.selection.text;
+      payload.selectionSource = state.selection.source;
     }
     await sendReview({
       docId: state.session.docId,
@@ -3440,6 +3685,11 @@ function describeReview({ docName, attachmentNames, payload }) {
 /** 만들어 둔 요청을 그대로 보낸다. 전송 확인과 재요청에서도 같은 내용을 쓴다 */
 async function sendReview(submission, { acknowledgeTransfer = '' } = {}) {
   const { docId, payload } = submission;
+  const source = payload.selectionSource;
+  if (source && (source.docId !== docId || source.syncedAt !== state.session?.syncedAt
+      || state.session?.syncMethod === 'manual-upload' || isDocumentMismatched())) {
+    return showAlert('검토 문서가 바뀌었습니다. 선택 영역을 다시 가져와 주세요.', 'error');
+  }
   if (state.session?.docId !== docId) return showAlert('그사이 다른 문서로 바뀌어 요청을 보내지 않았습니다.', 'error');
   state.busy = true;
   renderHeader();
@@ -3494,17 +3744,18 @@ function canRetryLastReview() {
 
 function buildTextPatchFromProposal(proposal, { action = 'apply', overrideText = null } = {}) {
   if (!proposal) return null;
-  if (proposal.type !== 'replace') return { nonText: true, type: proposal.type };
+  const undo = action === 'undo' ? { undo: true } : {};
+  if (proposal.type !== 'replace') return { nonText: true, type: proposal.type, pid: Number(proposal.pid), ...undo };
   const ref = String(proposal.ref || proposal.afterRef || '').trim();
   const before = String(proposal.find ?? proposal.original ?? proposal.before ?? '');
   const after = overrideText != null ? String(overrideText) : String(proposal.replace ?? '');
   if (action === 'undo') {
-    return { type: 'replace', pid: Number(proposal.pid), ref, find: after, replace: before };
+    return { type: 'replace', pid: Number(proposal.pid), ref, find: after, replace: before, ...undo };
   }
   return { type: 'replace', pid: Number(proposal.pid), ref, find: before, replace: after };
 }
 
-async function pushCurrentDocToHangul({ skipBackupIfExists = true, locate = null, patches = null, allowOverwrite = false } = {}) {
+async function pushCurrentDocToHangul({ skipBackupIfExists = true, locate = null, patches = null, allowOverwrite = false, textOnly = false } = {}) {
   const mode = $('applyModeSelect').value;
   const kind = $('trackedCheck').checked ? 'tracked' : 'working';
   const cleanPatches = Array.isArray(patches) ? patches.filter(Boolean) : null;
@@ -3518,20 +3769,31 @@ async function pushCurrentDocToHangul({ skipBackupIfExists = true, locate = null
       ...(locate ? { locate } : {}),
       ...(cleanPatches && cleanPatches.length ? { patches: cleanPatches } : {}),
       ...(allowOverwrite ? { allowOverwrite: true } : {}),
+      ...(textOnly ? { textOnly: true } : {}),
+      highlight: $('highlightCheck').checked,
     }),
   });
   let res;
   try {
     res = await send();
   } catch (e) {
-    if (e.code !== 'HWP_CONFIRM' || allowOverwrite || !window.confirm(
-      '이 수정은 한글 본문 전체를 바꿔서 적용합니다.\n불러온 뒤 한글에서 글자색·굵기 같은 서식만 직접 바꾼 곳이 있으면 원래대로 돌아갑니다.\n(현재 본문은 백업됩니다)\n\n계속할까요?'
-    )) throw e;
+    if (e.code !== 'HWP_CONFIRM' || allowOverwrite || textOnly) throw e;
+    const canSplit = mode === 'replace' && kind === 'working';
+    const ok = window.confirm(
+      `이 수정은 한글 본문 전체를 바꿔서 적용합니다.\n불러온 뒤 한글에서 글자색·굵기 같은 서식만 직접 바꾼 곳이 있으면 원래대로 돌아갑니다.\n(현재 본문은 백업됩니다)\n\n계속할까요?${canSplit ? '\n[취소]를 누르면 글자만 바꾸면 되는 수정만 적용합니다.' : ''}`
+    );
+    if (!ok && !canSplit) throw e;
     // 제안 목록은 서버가 이미 기억하고 있어 다시 보내지 않는다
-    return pushCurrentDocToHangul({ skipBackupIfExists, locate, allowOverwrite: true });
+    return pushCurrentDocToHangul({ skipBackupIfExists, locate, allowOverwrite: ok, textOnly: !ok });
   }
-  if (res.session) state.session = res.session;
+  if (res.session) setDocumentSession(res.session);
   return res;
+}
+
+/** 고친 곳을 형광펜으로 표시했는지 완료 알림에 덧붙일 문구 */
+function highlightNote({ applied } = {}) {
+  if (applied?.highlightMissed) return ` 형광펜은 ${applied.highlightMissed}군데에 표시하지 못했습니다.`;
+  return applied?.highlighted ? ' 고친 곳은 형광펜으로 표시했습니다. 반영 탭에서 지울 수 있습니다.' : '';
 }
 
 /** 일부만 한글에 들어갔을 때 완료 알림에 덧붙일 문구 */
@@ -3539,7 +3801,7 @@ function hwpPendingNote() {
   const pending = state.session?.hwpPending;
   if (!pending) return '';
   const names = pending.pids.map((pid) => `#${pid}`).join(', ');
-  return ` 단, 일부는 한글에 적용되지 않았습니다${names ? ` (${names})` : ''}. 상단 알림에서 다시 적용할 수 있습니다.`;
+  return ` 단, 일부는 한글에 적용되지 않았습니다${names ? ` (${names})` : ''}. 이유와 해결 방법은 상단 알림에 있습니다.`;
 }
 
 async function retryPushToHangul() {
@@ -3601,8 +3863,8 @@ async function handleProposalAction(pid, action) {
         const hadBackup = hasDocBackup();
         const locate = buildPostApplyLocate(targetProp, { action });
         const patches = [buildTextPatchFromProposal(targetProp, { action })].filter(Boolean);
-        await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
-        const backupNote = action === 'apply' ? firstBackupNote(hadBackup) : '';
+        const pushed = await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
+        const backupNote = action === 'apply' ? highlightNote(pushed) + firstBackupNote(hadBackup) : '';
         showAlert(`제안 #${pid} ${label} 후 한글 문서에 적용했습니다.${backupNote}${hwpPendingNote()}`, hwpPendingNote() ? 'info' : 'success', hwpPendingNote() ? 8000 : 3800);
       } catch (hwpErr) {
         showAlert(`제안 #${pid} ${label}은 저장되었으나 한글 적용에 실패했습니다: ${hwpErr.message}`, 'error');
@@ -3617,7 +3879,7 @@ async function handleProposalAction(pid, action) {
     }
     await pollState();
   } catch (e) {
-    showAlert(e.message, 'error');
+    showAlert(readableEngineError(e.message), 'error');
   } finally {
     state.busy = false;
     state.busyProposal = null;
@@ -3626,9 +3888,11 @@ async function handleProposalAction(pid, action) {
   }
 }
 
-/** 엔진 오류 문구의 내부 위치 표기(s0/p3/n0)를 화면 표기로 바꾼다 */
+/** 엔진 오류 문구의 내부 위치 표기(s0/p3/n0)와 이 화면에 없는 '이력' 안내를 바꾼다 */
 function readableEngineError(msg) {
-  return String(msg || '알 수 없는 오류').replace(/(?:문단 )?\b(s\d+\/p\d+(?:\/n\d+)*)/g, (_, ref) => formatRefLabel(ref));
+  return String(msg || '알 수 없는 오류')
+    .replace(/( — |\. )이력(?: 탭)?에서[^.]*?(?:복구|선택|확인)하세요\.?$/, (_, sep) => `${sep}[다시 불러오기]를 누르면 반영 상태를 한글 본문과 맞춥니다.`)
+    .replace(/(?:문단 )?\b(s\d+\/p\d+(?:\/n\d+)*)/g, (_, ref) => formatRefLabel(ref));
 }
 
 function summarizePids(pids) {
@@ -3697,9 +3961,9 @@ async function handleBatchProposalAction(pids, action) {
       try {
         const hadBackup = hasDocBackup();
         const locate = buildPostApplyLocate(doneProps[0] || null, { action });
-        await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
+        const pushed = await pushCurrentDocToHangul({ skipBackupIfExists: true, locate, patches });
         const pendingNote = hwpPendingNote();
-        const backupNote = action === 'apply' ? firstBackupNote(hadBackup) : '';
+        const backupNote = action === 'apply' ? highlightNote(pushed) + firstBackupNote(hadBackup) : '';
         const what = action === 'undo' ? '되돌리고' : '반영하고';
         report(`제안 ${doneCount}건을 ${what} 한글 문서에 적용했습니다.${backupNote}${pendingNote}`, pendingNote ? { type: 'info', duration: 8000 } : { duration: 4000 });
       } catch (hwpErr) {
@@ -4127,6 +4391,8 @@ $('refreshHwpBtn').addEventListener('click', async () => {
 $('reconnectServerBtn').addEventListener('click', () => pollState());
 $('applyModeSelect').addEventListener('change', savePrefs);
 $('trackedCheck').addEventListener('change', savePrefs);
+$('highlightCheck').addEventListener('change', savePrefs);
+$('clearHighlightsBtn').addEventListener('click', () => clearHighlights());
 $('saveFirstCheck').addEventListener('change', savePrefs);
 $('singleKeysCheck').addEventListener('change', savePrefs);
 $('reviewBtn').addEventListener('click', () => submitReview());
@@ -4148,6 +4414,7 @@ for (const type of ['input', 'click']) {
 }
 
 $('hwpInstanceSelect').addEventListener('change', (e) => {
+  clearCapturedSelection();
   state.selectedInstanceIndex = Number(e.target.value) || 0;
   renderHeader();
   renderProposals();
@@ -4366,7 +4633,7 @@ if (promptCard) {
 $('captureSelectionBtn').addEventListener('click', () => captureSelection());
 $('recaptureSelectionBtn').addEventListener('click', () => captureSelection());
 $('clearSelectionBtn').addEventListener('click', () => {
-  state.selection = null;
+  clearCapturedSelection();
   state.scope = 'document';
   renderHeader();
 });
@@ -4392,8 +4659,7 @@ $('manualFileInput').addEventListener('change', async (e) => {
       headers: { 'Content-Type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) },
       body: buf,
     });
-    state.session = res.session;
-    state.editingProposal = null;
+    setDocumentSession(res.session);
     showAlert(`"${file.name}" 파일을 열었습니다.`, 'success');
     await pollState();
   } catch (err) {
@@ -4505,6 +4771,7 @@ $('filterTabs').addEventListener('click', (e) => {
   }
   hideAllInlineConfirms();
   state.filter = tab.dataset.filter;
+  restorePendingDraft();
   state.categoryFilters.clear();
   updateTabUI();
   renderProposals();
@@ -4528,7 +4795,11 @@ $('filterTabs').addEventListener('keydown', (e) => {
 
 $('proposalList').addEventListener('input', (e) => {
   if (e.target.id === 'proposalEditTextarea' && state.editingProposal) {
-    state.editingProposal.value = e.target.value;
+    const draft = state.editingProposal;
+    draft.value = e.target.value;
+    const key = draftKey(draft.pid);
+    state.editDrafts.delete(key);
+    if (draft.value !== draft.original) state.editDrafts.set(key, draft);
   }
 });
 
@@ -4541,7 +4812,7 @@ $('proposalList').addEventListener('keydown', (e) => {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      state.editingProposal = null;
+      discardCurrentDraft();
       renderProposals();
     }
   }
@@ -4601,7 +4872,7 @@ $('proposalList').addEventListener('click', async (e) => {
   }
   const editCancel = e.target.closest('.prop-edit-cancel');
   if (editCancel) {
-    state.editingProposal = null;
+    discardCurrentDraft();
     renderProposals();
     return;
   }
@@ -4630,6 +4901,9 @@ $('proposalList').addEventListener('click', async (e) => {
     }
     return;
   }
+  const unmarkBtn = e.target.closest('.prop-unmark');
+  if (unmarkBtn) return clearHighlights(unmarkBtn.dataset.pids.split(',').map(Number));
+
   const groupActBtn = e.target.closest('.prop-group-action');
   if (groupActBtn) {
     const pids = String(groupActBtn.dataset.pids || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
@@ -4912,7 +5186,7 @@ $('categoryFilterRow')?.addEventListener('click', (e) => {
     state.categoryFilters.add(nextCat);
   }
   renderProposals();
-  $('mainScroll')?.scrollTo({ top: 0, behavior: 'auto' });
+  if (state.categoryFilters.size) $('mainScroll').scrollTo({ top: 0, behavior: 'auto' });
 });
 
 // 설정 드로어 내 문서 불러오기 보조 링크
@@ -5337,6 +5611,10 @@ $('storageCleanBtn').addEventListener('click', () => {
 let updateProgressTimer = null;
 
 function renderUpdateUI() {
+  keepListPosition(drawUpdateUI);
+}
+
+function drawUpdateUI() {
   const app = state.app;
   const upd = state.update;
   const versionBadge = $('appVersionBadge');
@@ -5563,7 +5841,7 @@ document.addEventListener('keydown', (e) => {
       return;
     }
     if (state.editingProposal) {
-      state.editingProposal = null;
+      discardCurrentDraft();
       renderProposals();
       return;
     }

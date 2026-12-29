@@ -71,6 +71,21 @@ function diffSpan(base, target) {
   return { pos: start, find: base.slice(start, endB), replace: target.slice(start, endT) };
 }
 
+/**
+ * 한글에서 바로 갈 수 있게 본문 문단의 번호(구역을 이어 센 것)와 그 문단 안에서 몇 번째 글인지 구한다. 표 칸 등은 번호가 없다.
+ * @returns (index, pos, find) => { bodyPara, inParaOccurrence } | {}
+ */
+export function bodyLocator(paragraphs) {
+  const numbers = new Map();
+  paragraphs.forEach((p, i) => { if (/^s\d+\/p\d+$/.test(p.ref)) numbers.set(i, numbers.size); });
+  return (index, pos, find) => {
+    if (!numbers.has(index)) return {};
+    let n = 1;
+    for (let at = paragraphs[index].text.indexOf(find); at !== -1 && at < pos; at = paragraphs[index].text.indexOf(find, at + find.length)) n++;
+    return { bodyPara: numbers.get(index), inParaOccurrence: n };
+  };
+}
+
 const tableOf = (ref) => /^(s\d+\/p\d+)\/n\d+/.exec(String(ref || ''))?.[1] || ''; // 표 칸의 ref 는 s0/p4/n7 꼴
 const unsupported = (e) => !e.find || e.find.length > MAX_PATCH_LEN || /[\r\n]/.test(e.find + e.replace);
 
@@ -79,30 +94,112 @@ export function sameStructure(a, b) {
   return a.length === b.length && a.every((p, i) => p.ref === b[i].ref);
 }
 
+const MAX_ALIGN_EDITS = 600;
+const depthOf = (ref) => String(ref).split('/').length;
+
+/**
+ * 문단 수가 다른 두 문서의 문단 짝을 찾는다(Myers 최단 편집). 글이 같거나, 한 문단의 제안들(group)을 적용하면 정확히 같아지는 문단만 짝이다.
+ * @returns Map(mirror 번호 → { to: core 번호, text: core 글, ops: 적용한 제안 })
+ */
+function alignParagraphs(mirror, core, groups) {
+  const usable = groups.filter((g) => g.every((op) => !unsupported(op)))
+    .map((ops) => ({ ops, grow: ops.reduce((n, op) => n + op.replace.length - op.find.length, 0) }));
+  const cache = new Map();
+  const match = (i, j) => {
+    const [a, b] = [mirror[i], core[j]];
+    if (depthOf(a.ref) !== depthOf(b.ref)) return null;
+    if (a.text === b.text) return { text: b.text, ops: [] };
+    const key = i * (core.length + 1) + j;
+    if (!cache.has(key)) {
+      const hit = usable.find(({ ops, grow }) => b.text.length - a.text.length === grow && a.text.includes(ops[0].find) && resolvePositions(a.text, b.text, ops));
+      cache.set(key, hit ? { text: b.text, ops: hit.ops } : null);
+    }
+    return cache.get(key);
+  };
+
+  const [n, m] = [mirror.length, core.length];
+  const trace = [];
+  let v = new Map([[1, 0]]);
+  let found = false;
+  for (let d = 0; d <= Math.min(n + m, MAX_ALIGN_EDITS) && !found; d++) {
+    trace.push(new Map(v));
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && (v.get(k - 1) ?? -1) < (v.get(k + 1) ?? -1)) ? v.get(k + 1) : v.get(k - 1) + 1;
+      while (x < n && x - k < m && x - k >= 0 && match(x, x - k)) x++;
+      v.set(k, x);
+      if (x >= n && x - k >= m) { found = true; break; }
+    }
+  }
+  const pairs = new Map();
+  if (!found) return pairs;
+  let [x, y] = [n, m];
+  for (let d = trace.length - 1; d >= 0; d--) {
+    v = trace[d];
+    const k = x - y;
+    const prevK = k === -d || (k !== d && (v.get(k - 1) ?? -1) < (v.get(k + 1) ?? -1)) ? k + 1 : k - 1;
+    const prevX = d ? v.get(prevK) : 0;
+    const prevY = d ? prevX - prevK : 0;
+    while (x > prevX && y > prevY) { x--; y--; pairs.set(x, { ...match(x, y), to: y }); }
+    [x, y] = [prevX, prevY];
+  }
+  return pairs;
+}
+
+/**
+ * 한글의 찾기를 쓰지 않고 문단의 자리로 바로 가기 위한 정보. 글이 같은 문단은 몇 번째인지로 가린다.
+ * now = 지금 한글에 있을 문단 글(같은 문단의 앞선 수정이 들어간 것)
+ */
+export function paragraphPlaces(mirror) {
+  const total = new Map();
+  const order = mirror.map((p) => {
+    const text = compactText(p.text);
+    total.set(text, (total.get(text) || 0) + 1);
+    return { text, nth: total.get(text) };
+  });
+  return (idx, pos, now = mirror[idx].text) => ({
+    para: compactText(now),
+    paraNth: order[idx].nth,
+    paraTotal: total.get(order[idx].text),
+    paraLength: now.length,
+    offset: pos,
+  });
+}
+
 /**
  * mirror 와 core 의 다른 문단을 모두 치환 목록으로 만든다. 무엇이 다른지는 텍스트 비교로만 정하고,
  * ops(사용자가 반영한 제안)는 치환 범위를 제안 단위로 나누고 이름을 붙이는 데만 쓴다.
  *
  * @param buildPlan (mirror, {ref, find, matchIndex, limitEnd}) => 위치 탐색 계획
- * @returns {{ items, needsFull }}
+ * @param partial true 면 맞출 수 없는 문단은 건너뛰고 나머지만 계획한다(본문 전체를 바꿀 수 없을 때)
+ * @returns {{ items, needsFull, left }}
  *   items     한글에서 실행할 치환(문서 뒤쪽부터). item.ops = 이 치환이 해결하는 제안
  *   needsFull 텍스트 치환만으로는 맞출 수 없음(줄바꿈 변경, 200자 초과 등)
+ *   left      partial 일 때 계획에 넣지 못한 제안
+ *   pairs     partial 일 때 문단 짝 Map(mirror 번호 → core 번호)
  */
-export function planHwpPatches({ mirror, core, ops = [], buildPlan }) {
-  if (!sameStructure(mirror, core)) return { items: [], needsFull: true };
+export function planHwpPatches({ mirror, core, ops = [], buildPlan, partial = false }) {
+  const same = sameStructure(mirror, core);
+  if (!same && !partial) return { items: [], needsFull: true };
   const opsByRef = new Map();
   for (const op of ops) {
     if (!opsByRef.has(op.ref)) opsByRef.set(op.ref, []);
     opsByRef.get(op.ref).push(op);
   }
 
+  // 문단이 늘거나 줄었으면 짝을 찾아 견준다. 짝 문단은 글이 같거나 제안대로 고친 것이 확인된 것뿐이다
+  const pairs = same ? null : alignParagraphs(mirror, core, [...opsByRef.values()]);
+
   const items = [];
+  const locateBody = bodyLocator(mirror);
+  const placeOf = paragraphPlaces(mirror);
+  let needsFull = !same;
   for (let idx = mirror.length - 1; idx >= 0; idx--) {
     const base = mirror[idx].text;
-    const target = core[idx].text;
+    if (pairs && !pairs.has(idx)) continue;
+    const target = pairs ? pairs.get(idx).text : core[idx].text;
     if (base === target) continue;
     const ref = mirror[idx].ref;
-    const refOps = opsByRef.get(ref) || [];
+    const refOps = (pairs ? pairs.get(idx).ops : opsByRef.get(ref)) || [];
 
     let edits = null;
     const positions = refOps.length ? resolvePositions(base, target, refOps) : null;
@@ -112,17 +209,24 @@ export function planHwpPatches({ mirror, core, ops = [], buildPlan }) {
     }
     if (!edits || edits.some(unsupported)) {
       const span = diffSpan(base, target);
-      if (!span || unsupported(span)) return { items: [], needsFull: true };
+      if (!span || unsupported(span)) {
+        if (!partial) return { items: [], needsFull: true };
+        needsFull = true;
+        continue;
+      }
       edits = [{ ops: refOps, ...span }];
     }
 
     const prev = idx > 0 && tableOf(ref) && tableOf(mirror[idx - 1].ref) === tableOf(ref) ? mirror[idx - 1] : null;
     edits.sort((a, b) => b.pos - a.pos);
     let limitEnd = base.length;
+    let now = base; // 뒤에서부터 고치므로 앞선 수정이 들어간 문단 글
     for (const e of edits) {
       const end = e.pos + e.find.length;
       items.push({
         ...buildPlan(mirror, { ref, find: e.find, matchIndex: e.pos, limitEnd }),
+        ...locateBody(idx, e.pos, e.find),
+        ...placeOf(idx, e.pos, now),
         ref,
         index: idx,
         pos: e.pos,
@@ -135,10 +239,17 @@ export function planHwpPatches({ mirror, core, ops = [], buildPlan }) {
         hasPrev: Boolean(prev),
         prev: prev ? compactText(prev.text) : '',
       });
+      now = now.slice(0, e.pos) + e.replace + now.slice(end);
       limitEnd = e.pos;
     }
   }
-  return { items, needsFull: false };
+  const planned = new Set(items.flatMap((it) => it.ops));
+  return {
+    items,
+    needsFull,
+    left: ops.filter((op) => !planned.has(op)),
+    pairs: new Map(pairs ? [...pairs].map(([i, p]) => [i, p.to]) : mirror.map((_, i) => [i, i])),
+  };
 }
 
 /** 성공한 치환을 mirror 에 반영한 새 배열. items 는 planHwpPatches 가 돌려준 순서(뒤쪽부터)여야 한다 */

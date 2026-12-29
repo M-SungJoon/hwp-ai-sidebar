@@ -112,6 +112,8 @@ namespace HwpAiSidebar
                         return json.Serialize(CmdApply(d));
                     case "patch-text":
                         return json.Serialize(CmdPatchText(d));
+                    case "mark":
+                        return json.Serialize(CmdMark(d));
                     case "locate":
                         return json.Serialize(CmdLocate(d));
                     case "selection":
@@ -219,6 +221,7 @@ namespace HwpAiSidebar
                 case "snapshot": return CmdSnapshot(opts);
                 case "apply": return CmdApply(opts);
                 case "patch-text": return CmdPatchText(opts);
+                case "mark": return CmdMark(opts);
                 case "locate": return CmdLocate(opts);
                 case "selection": return CmdSelection(opts);
                 case "register-module": return CmdRegisterModule(opts);
@@ -726,6 +729,10 @@ namespace HwpAiSidebar
                 xml = System.Text.RegularExpressions.Regex.Replace(xml, "<CARETPOS[^>]*>|<DOCSUMMARY>.*?</DOCSUMMARY>", "", System.Text.RegularExpressions.RegexOptions.Singleline);
                 // 표·칸 높이는 한글이 화면에 그릴 때 다시 계산하므로 손대지 않아도 값이 바뀐다
                 xml = System.Text.RegularExpressions.Regex.Replace(xml, "(<(?:SIZE|CELL)\\b[^>]*?) Height=\"\\d+\"", "$1");
+                // 그림은 내보낼 때마다 다시 압축돼 손대지 않아도 크기와 내용이 달라진다
+                xml = System.Text.RegularExpressions.Regex.Replace(xml, "<BINDATA\\b[^>]*>[^<]*", "<BINDATA>");
+                // 사이드바가 칠한 형광펜은 사용자가 고친 서식이 아니다. 7795199 = src/highlights.mjs 의 #FFF176
+                xml = System.Text.RegularExpressions.Regex.Replace(xml, "<MARKPENBEGIN Color=\"7795199\"/>(.*?)<MARKPENEND/>", "$1", System.Text.RegularExpressions.RegexOptions.Singleline);
                 string hash;
                 using (var sha = System.Security.Cryptography.SHA256.Create())
                 {
@@ -833,7 +840,7 @@ namespace HwpAiSidebar
 
             // 커서가 표 칸 안에 있으면 SelectAll 이 그 칸만 선택하므로 본문 처음으로 나간 뒤 선택한다
             try { hwp.Run("Cancel"); } catch { }
-            hwp.SetPos(0, 0, 0);
+            GoTo(hwp, 0, 0, 0);
             hwp.Run("SelectAll");
             int sL, sP, sPos, eL, eP, ePos, selMode;
             if (TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode)
@@ -1047,7 +1054,8 @@ namespace HwpAiSidebar
                 else
                 {
                     try { hwp.Run("Cancel"); } catch { }
-                    try { hwp.SetPos(0, 0, 0); } catch { }
+                    if (!GoTo(hwp, 0, 0, 0))
+                        throw new InvalidOperationException("\uD55C\uAE00 \uBCF8\uBB38 \uC804\uCCB4\uB97C \uC120\uD0DD\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uD55C\uAE00\uC5D0\uC11C \uBCF8\uBB38\uC744 \uD55C \uBC88 \uD074\uB9AD\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.");
                     hwp.Run("SelectAll");
                     hwp.Run("Delete");
                     if (HasSelection(hwp))
@@ -1237,25 +1245,33 @@ namespace HwpAiSidebar
         private static bool ExecRepeatFind(dynamic hwp, string searchText, int direction, bool matchCase = false)
         {
             if (string.IsNullOrEmpty(searchText)) return false;
+            // GetDefault 로 시작하면 사용자가 한글 찾기 창에서 쓴 글자 모양·문단 모양·스타일 조건이 따라와
+            // 그 서식이 아닌 글은 모두 못 찾는다. 빈 조건에서 시작하면 그 서식 조건은 쓰지도, 지우지도 않는다
+            object action = null, set = null;
             try
             {
-                dynamic act = hwp.HAction;
-                dynamic pset = hwp.HParameterSet.HFindReplace;
-                act.GetDefault("RepeatFind", pset.HSet);
-                pset.FindString = searchText;
-                try { pset.Direction = direction; } catch { }
-                try { pset.IgnoreMessage = 1; } catch { }
-                try { pset.MatchCase = matchCase ? 1 : 0; } catch { }
-                try { pset.WholeWordOnly = 0; } catch { }
-                try { pset.SeveralWords = 0; } catch { }
-                try { pset.FindType = 1; } catch { }
-                try { pset.FindRegExp = 0; } catch { }
-                try { pset.AutoSpell = 0; } catch { }
-                return Convert.ToBoolean(act.Execute("RepeatFind", pset.HSet));
+                action = hwp.CreateAction("RepeatFind");
+                set = ((dynamic)action).CreateSet();
+                dynamic pset = set;
+                pset.SetItem("FindString", searchText);
+                pset.SetItem("Direction", direction);
+                pset.SetItem("IgnoreMessage", 1);
+                pset.SetItem("MatchCase", matchCase ? 1 : 0);
+                pset.SetItem("FindType", 1);
+                foreach (string off in new[] { "WholeWordOnly", "SeveralWords", "FindRegExp", "AutoSpell", "UseWildCards", "AllWordForms", "FindJaso", "HanjaFromHangul", "IgnoreFindString" })
+                {
+                    try { pset.SetItem(off, 0); } catch { }
+                }
+                return Convert.ToBoolean(((dynamic)action).Execute(pset));
             }
             catch
             {
                 return false;
+            }
+            finally
+            {
+                ReleaseCom(set);
+                ReleaseCom(action);
             }
         }
 
@@ -1322,6 +1338,21 @@ namespace HwpAiSidebar
             finally { ReleaseCom(set); }
         }
 
+        /// 커서를 옮긴다. 메모나 머리말·꼬리말 안에서는 한글이 SetPos 를 무시하므로 그 편집을 닫고 다시 옮긴다
+        private static bool GoTo(dynamic hwp, object list, object para, object pos)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                try { hwp.SetPos(list, para, pos); } catch { }
+                int l, p, at;
+                GetCaretPos(hwp, out l, out p, out at);
+                if (l == Convert.ToInt32(list)) return true;
+                try { hwp.Run("Cancel"); } catch { }
+                try { hwp.Run("CloseEx"); } catch { }
+            }
+            return false;
+        }
+
         private static bool IsMemoList(dynamic hwp, int list, Dictionary<int, bool> cache)
         {
             if (list == 0) return false;
@@ -1349,6 +1380,7 @@ namespace HwpAiSidebar
             if (fromDocBegin)
             {
                 try { hwp.Run("Cancel"); } catch { }
+                GoTo(hwp, 0, 0, 0);
                 try { hwp.Run("MoveDocBegin"); } catch { }
             }
 
@@ -1372,11 +1404,16 @@ namespace HwpAiSidebar
                 if (strict && ok && !HasSelection(hwp))
                 {
                     // 문서 끝에 닿으면 선택 없이 true 를 돌려준다. 첫 탐색에서는 직전 탐색의 상태가 남은 것일 수 있어
-                    // 시작 위치에서 한 번만 다시 찾고, 그 뒤에는 '더 없음'으로 본다
+                    // 시작 위치에서 다시 찾고, 그 뒤에는 '더 없음'으로 본다. 메모를 거친 뒤에는 한 번으로 풀리지 않아 세 번까지 찾는다
                     if (scan > 1) return false;
                     strictFindRetried = true;
-                    try { hwp.SetPos(startL, startP, startPos); } catch { }
-                    ok = ExecRepeatFind(hwp, searchText, 0, true) && HasSelection(hwp);
+                    ok = false;
+                    for (int retry = 0; retry < 3 && !ok; retry++)
+                    {
+                        try { hwp.Run("Cancel"); } catch { }
+                        GoTo(hwp, startL, startP, startPos);
+                        ok = ExecRepeatFind(hwp, searchText, 0, true) && HasSelection(hwp);
+                    }
                 }
                 if (!ok)
                 {
@@ -1400,7 +1437,7 @@ namespace HwpAiSidebar
                 if (scan > 1 && hasSel && sL == prevSL && sP == prevSP && sPos == prevSPos)
                 {
                     try { hwp.Run("Cancel"); } catch { }
-                    try { hwp.SetPos(prevEL, prevEP, prevEPos); } catch { }
+                    GoTo(hwp, prevEL, prevEP, prevEPos);
                     if (!ExecRepeatFind(hwp, searchText, 0, strict)) break;
                     hasSel = TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode);
                     if (hasSel && sL == prevSL && sP == prevSP && sPos == prevSPos) break;
@@ -1416,9 +1453,10 @@ namespace HwpAiSidebar
                     // 메모 내용(→ 「수정문」 등)은 본문이 아니므로 순번에 넣지 않는다
                     if (IsMemoList(hwp, sL, memoLists))
                     {
+                        // 메모 안에서 이어 찾으면 본문으로 돌아오지 못한다. 메모를 닫으면 메모가 달린 본문 자리로 나온다
                         maxScans++;
                         try { hwp.Run("Cancel"); } catch { }
-                        try { hwp.SetPos(eL, eP, ePos); } catch { }
+                        try { hwp.Run("CloseEx"); } catch { }
                         continue;
                     }
                 }
@@ -1442,7 +1480,7 @@ namespace HwpAiSidebar
                         if (hasSel)
                         {
                             try { hwp.Run("Cancel"); } catch { }
-                            try { hwp.SetPos(eL, eP, ePos); } catch { }
+                            GoTo(hwp, eL, eP, ePos);
                         }
                         continue;
                     }
@@ -1450,7 +1488,7 @@ namespace HwpAiSidebar
                     if (hasSel)
                     {
                         try { hwp.Run("Cancel"); } catch { }
-                        try { hwp.SetPos(sL, sP, sPos); } catch { }
+                        GoTo(hwp, sL, sP, sPos);
                         ExecRepeatFind(hwp, searchText, 0, strict);
                     }
                 }
@@ -1465,7 +1503,7 @@ namespace HwpAiSidebar
                 if (hasSel)
                 {
                     try { hwp.Run("Cancel"); } catch { }
-                    try { hwp.SetPos(eL, eP, ePos); } catch { }
+                    GoTo(hwp, eL, eP, ePos);
                 }
             }
 
@@ -1493,7 +1531,7 @@ namespace HwpAiSidebar
                 return false;
             }
             try { hwp.Run("Cancel"); } catch { }
-            try { hwp.SetPos(endL, endP, endPos); } catch { }
+            GoTo(hwp, endL, endP, endPos);
             return true;
         }
 
@@ -1524,7 +1562,7 @@ namespace HwpAiSidebar
             foreach (string cand in cands)
             {
                 try { hwp.Run("Cancel"); } catch { }
-                try { hwp.SetPos(startL, startP, startPos); } catch { }
+                GoTo(hwp, startL, startP, startPos);
                 int steps;
                 if (FindNthForwardFrom(hwp, cand, occ, false, exactCell, out steps))
                 {
@@ -1537,7 +1575,7 @@ namespace HwpAiSidebar
                 foreach (string cand in cands)
                 {
                     try { hwp.Run("Cancel"); } catch { }
-                    try { hwp.SetPos(startL, startP, startPos); } catch { }
+                    GoTo(hwp, startL, startP, startPos);
                     int steps;
                     if (FindNthForwardFrom(hwp, cand, occ, false, false, out steps))
                     {
@@ -1573,7 +1611,7 @@ namespace HwpAiSidebar
                         {
                             if (nCand.Length < 2) continue;
                             try { hwp.Run("Cancel"); } catch { }
-                            try { hwp.SetPos(cSL, cSP, cSPos); } catch { }
+                            GoTo(hwp, cSL, cSP, cSPos);
 
                             bool stepOk = true;
                             int nSL = -1, nSP = -1, nSPos = -1, nEL = -1, nEP = -1, nEPos = -1, nMode = 0;
@@ -1795,7 +1833,7 @@ namespace HwpAiSidebar
                 {
                     // 못 찾았을 때는 첫 페이지에 머물지 않고 원래 커서 위치로 조용히 복원
                     try { hwp.Run("Cancel"); } catch { }
-                    try { hwp.SetPos(origList, origPara, origPos); } catch { }
+                    GoTo(hwp, origList, origPara, origPos);
                 }
             }
             finally
@@ -1812,7 +1850,7 @@ namespace HwpAiSidebar
                 if (found && hasFinalSel && !string.IsNullOrEmpty(matchedNeedle))
                 {
                     try { hwp.Run("Cancel"); } catch { }
-                    try { hwp.SetPos(fSL, fSP, fSPos); } catch { }
+                    GoTo(hwp, fSL, fSP, fSPos);
                     try { ExecRepeatFind(hwp, matchedNeedle, 0); } catch { }
                 }
                 if (topPtr != IntPtr.Zero)
@@ -1893,7 +1931,7 @@ namespace HwpAiSidebar
             foreach (string cand in StrictCandidates(text))
             {
                 try { hwp.Run("Cancel"); } catch { }
-                try { hwp.SetPos(l, p, pos); } catch { }
+                GoTo(hwp, l, p, pos);
                 int steps;
                 if (FindNthForwardFrom(hwp, cand, occ, false, exactCell, out steps, true)) return true;
             }
@@ -1990,11 +2028,11 @@ namespace HwpAiSidebar
                 && !SameParagraphText(GetPreviousParagraphText(hwp, sL, sP), GetObjStr(entry, "prev"))) return false;
 
             try { hwp.Run("Cancel"); } catch { }
-            try { hwp.SetPos(sL, sP, sPos); } catch { }
+            GoTo(hwp, sL, sP, sPos);
             if (!ExecRepeatFind(hwp, selText, 0, true)) return false;
             if (!HasSelection(hwp))
             {
-                try { hwp.SetPos(sL, sP, sPos); } catch { }
+                GoTo(hwp, sL, sP, sPos);
                 if (!ExecRepeatFind(hwp, selText, 0, true)) return false;
             }
             int cSL, cSP, cSPos, cEL, cEP, cEPos, cMode;
@@ -2009,6 +2047,20 @@ namespace HwpAiSidebar
             string hop2 = GetObjStr(entry, "hop2");
             bool exactCell = GetObjBool(entry, "exactCell");
             int afterHops = Math.Max(1, GetObjInt(entry, "afterHopsOccurrence", 1));
+
+            // 0) 본문 문단은 번호로 바로 가서 그 문단 안에서만 찾는다. 문서 전체를 훑으면 같은 말이 든 메모에 걸리거나 직전 탐색의 영향을 받는다
+            int bodyPara = GetObjInt(entry, "bodyPara", -1);
+            if (bodyPara >= 0 && GoTo(hwp, 0, bodyPara, 0))
+            {
+                string probe = CompactForCompare(GetParagraphTextAt(hwp, 0, bodyPara));
+                if (probe.IndexOf(CompactForCompare(GetObjStr(entry, "before") + find + GetObjStr(entry, "after")), StringComparison.Ordinal) >= 0
+                    && StrictFindFrom(hwp, 0, bodyPara, 0, find, Math.Max(1, GetObjInt(entry, "inParaOccurrence", 1)), false)
+                    && ConfirmPatchTarget(hwp, entry, find, replace))
+                {
+                    int bL, bP, bPos, bEL, bEP, bEPos, bMode;
+                    if (TryGetSelectionRange(hwp, out bL, out bP, out bPos, out bEL, out bEP, out bEPos, out bMode) && bL == 0 && bP == bodyPara) return true;
+                }
+            }
 
             // 1) 같은 문단의 앞뒤 문맥
             if (context.Length > find.Length)
@@ -2062,6 +2114,211 @@ namespace HwpAiSidebar
         {
             if (d == null || !d.ContainsKey(key) || d[key] == null) return false;
             try { return Convert.ToBoolean(d[key]); } catch { return false; }
+        }
+
+        /// 한 문단 안의 범위를 선택한다. 정확히 그 범위가 잡혔을 때만 true
+        private static bool SelectRange(dynamic hwp, int list, int para, int start, int end)
+        {
+            try { hwp.Run("Cancel"); } catch { }
+            if (!GoTo(hwp, list, para, start)) return false;
+            try { hwp.SelectText(para, start, para, end); } catch { return false; }
+            int sL, sP, sPos, eL, eP, ePos, mode;
+            return TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out mode)
+                && sL == list && eL == list && sP == para && eP == para && sPos == start && ePos == end;
+        }
+
+        private static readonly string[] CharShapeItems = BuildCharShapeItems();
+
+        private static string[] BuildCharShapeItems()
+        {
+            var list = new List<string> { "Height", "TextColor", "ShadeColor", "Bold", "Italic", "UnderlineType", "UnderlineShape", "UnderlineColor",
+                "StrikeOutType", "StrikeOutShape", "StrikeOutColor", "OutLineType", "ShadowType", "ShadowColor", "ShadowOffsetX", "ShadowOffsetY",
+                "Emboss", "Engrave", "SuperScript", "SubScript", "DiacSymMark", "UseFontSpace", "UseKerning" };
+            foreach (string lang in new[] { "Hangul", "Latin", "Hanja", "Japanese", "Other", "Symbol", "User" })
+                foreach (string name in new[] { "FaceName", "FontType", "Ratio", "Spacing", "Offset", "Size" })
+                    list.Add(name + lang);
+            return list.ToArray();
+        }
+
+        /// 지금 선택한 글자의 글자 모양. 읽지 못하면 null
+        private static object ReadCharShape(dynamic hwp)
+        {
+            object action = null, set = null;
+            try
+            {
+                action = hwp.CreateAction("CharShape");
+                set = ((dynamic)action).CreateSet();
+                ((dynamic)action).GetDefault((dynamic)set);
+                return set;
+            }
+            catch { ReleaseCom(set); return null; }
+            finally { ReleaseCom(action); }
+        }
+
+        private static bool SameCharShape(object a, object b)
+        {
+            foreach (string name in CharShapeItems)
+            {
+                string x = "", y = "";
+                try { x = Convert.ToString(((dynamic)a).Item(name)); } catch { }
+                try { y = Convert.ToString(((dynamic)b).Item(name)); } catch { }
+                if (!string.Equals(x, y, StringComparison.Ordinal)) return false;
+            }
+            return true;
+        }
+
+        /// 선택한 글(find)을 replace 로 바꾼다. 실제로 달라지는 글자만 바꾸고, 새 글자에는 원래 그 자리의 글자 모양을 입힌다.
+        /// 문단 끝까지 지우고 다시 쓰면 한글은 앞 글자가 아니라 문단 끝에 남은 글자 모양을 따르기 때문이다
+        private static void ReplaceSelectedText(dynamic hwp, string find, string replace)
+        {
+            int sL, sP, sPos, eL, eP, ePos, mode;
+            if (!TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out mode) || sL != eL || sP != eP || ePos <= sPos)
+            {
+                if (replace.Length == 0) hwp.Run("Delete");
+                else InsertPlainText(hwp, replace);
+                return;
+            }
+            // 글자 수와 한글의 자리 수가 다르면(사이에 개체나 메모가 있으면) 글자 위치를 셈할 수 없어 통째로 바꾼다
+            if (ePos - sPos != find.Length)
+            {
+                ReplaceRange(hwp, sL, sP, sPos, ePos, replace);
+                return;
+            }
+            int head, tail;
+            TrimSame(find, replace, out head, out tail);
+            int from = sPos + head, to = ePos - tail;
+            string oldText = find.Substring(head, find.Length - head - tail), newText = replace.Substring(head, replace.Length - head - tail);
+            if (oldText.Length > 1 && newText.Length > 0 && IsMixedShape(hwp, sL, sP, from, to))
+            {
+                // 굵은 글자 등이 섞인 구간은 달라진 단어만 뒤에서부터 바꿔 나머지 글자 모양을 남긴다
+                var hunks = DiffWords(oldText, newText);
+                for (int i = hunks.Count - 1; i >= 0; i--)
+                {
+                    int at = hunks[i].Item1, len = hunks[i].Item2, h, t;
+                    string was = oldText.Substring(at, len), now = hunks[i].Item3;
+                    TrimSame(was, now, out h, out t);
+                    ReplaceRange(hwp, sL, sP, from + at + h, from + at + len - t, now.Substring(h, now.Length - h - t));
+                }
+                return;
+            }
+            ReplaceRange(hwp, sL, sP, from, to, newText);
+        }
+
+        private static void TrimSame(string a, string b, out int head, out int tail)
+        {
+            head = 0; tail = 0;
+            int max = Math.Min(a.Length, b.Length);
+            while (head < max && a[head] == b[head]) head++;
+            if (head > 0 && char.IsHighSurrogate(a[head - 1])) head--;
+            while (tail < max - head && a[a.Length - 1 - tail] == b[b.Length - 1 - tail]) tail++;
+            if (tail > 0 && char.IsLowSurrogate(a[a.Length - tail])) tail--;
+        }
+
+        private static bool IsMixedShape(dynamic hwp, int list, int para, int from, int to)
+        {
+            object one = null, all = null;
+            try
+            {
+                if (!SelectRange(hwp, list, para, from, from + 1)) return false;
+                one = ReadCharShape(hwp);
+                if (!SelectRange(hwp, list, para, from, to)) return false;
+                all = ReadCharShape(hwp);
+                return one != null && all != null && !SameCharShape(one, all);
+            }
+            finally { ReleaseCom(one); ReleaseCom(all); }
+        }
+
+        /// 단어 단위로 비교해 바뀐 곳을 (옛 글의 자리, 길이, 새 글)로 돌려준다. 공백만 사이에 둔 곳은 하나로 묶는다
+        private static List<Tuple<int, int, string>> DiffWords(string a, string b)
+        {
+            var x = SplitWords(a); var y = SplitWords(b);
+            var lcs = new int[x.Count + 1, y.Count + 1];
+            for (int i = x.Count - 1; i >= 0; i--)
+                for (int j = y.Count - 1; j >= 0; j--)
+                    lcs[i, j] = x[i] == y[j] ? lcs[i + 1, j + 1] + 1 : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
+            var hunks = new List<Tuple<int, int, string>>();
+            int p = 0, q = 0, pos = 0, start = 0, len = 0;
+            var text = new StringBuilder(); var gap = new StringBuilder();
+            bool open = false;
+            while (p < x.Count || q < y.Count)
+            {
+                if (p < x.Count && q < y.Count && x[p] == y[q])
+                {
+                    if (open && string.IsNullOrWhiteSpace(x[p])) gap.Append(x[p]);
+                    else if (open) { hunks.Add(Tuple.Create(start, len, text.ToString())); open = false; }
+                    pos += x[p].Length; p++; q++;
+                    continue;
+                }
+                if (!open) { open = true; start = pos; len = 0; text.Clear(); gap.Clear(); }
+                if (gap.Length > 0) { text.Append(gap); len += gap.Length; gap.Clear(); }
+                if (q >= y.Count || (p < x.Count && lcs[p + 1, q] >= lcs[p, q + 1])) { len += x[p].Length; pos += x[p].Length; p++; }
+                else { text.Append(y[q]); q++; }
+            }
+            if (open) hunks.Add(Tuple.Create(start, len, text.ToString()));
+            return hunks;
+        }
+
+        private static List<string> SplitWords(string s)
+        {
+            var list = new List<string>();
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(s, "[A-Za-z0-9]+|[\\uAC00-\\uD7A3]+|\\s+|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\s\\S]")) list.Add(m.Value);
+            return list;
+        }
+
+        /// 한 문단의 from~to 를 text 로 바꾼다. from == to 면 끼워 넣는다
+        private static void ReplaceRange(dynamic hwp, int list, int para, int from, int to, string text)
+        {
+            object shape = null, after = null, action = null;
+            try
+            {
+                if (text.Length > 0)
+                {
+                    // 바뀌는 첫 글자의 모양을 따른다. 끼워 넣기만 할 때는 바로 앞 글자, 문단 맨 앞이면 바로 뒤 글자
+                    int at = to > from ? from : Math.Max(0, from - 1);
+                    if (SelectRange(hwp, list, para, at, at + 1)) shape = ReadCharShape(hwp);
+                }
+                if (to > from)
+                {
+                    if (!SelectRange(hwp, list, para, from, to)) throw new InvalidOperationException("selection");
+                }
+                else
+                {
+                    try { hwp.Run("Cancel"); } catch { }
+                    int cL, cP, cPos;
+                    GoTo(hwp, list, para, from);
+                    GetCaretPos(hwp, out cL, out cP, out cPos);
+                    if (cL != list || cP != para || cPos != from) throw new InvalidOperationException("caret");
+                }
+                if (text.Length == 0)
+                {
+                    if (to > from) hwp.Run("Delete");
+                    return;
+                }
+                InsertPlainText(hwp, text);
+                if (shape == null) return;
+                int nL, nP, nPos;
+                GetCaretPos(hwp, out nL, out nP, out nPos);
+                if (nL != list || nP != para || nPos <= from || !SelectRange(hwp, list, para, from, nPos)) return;
+                after = ReadCharShape(hwp);
+                if (after == null || SameCharShape(shape, after)) return;
+                action = hwp.CreateAction("CharShape");
+                ((dynamic)action).Execute((dynamic)shape);
+            }
+            finally
+            {
+                ReleaseCom(action);
+                ReleaseCom(shape);
+                ReleaseCom(after);
+            }
+        }
+
+        private static void InsertPlainText(dynamic hwp, string text)
+        {
+            dynamic act = hwp.HAction;
+            dynamic pset = hwp.HParameterSet.HInsertText;
+            act.GetDefault("InsertText", pset.HSet);
+            pset.Text = text;
+            act.Execute("InsertText", pset.HSet);
         }
 
         private static Dictionary<string, object> CmdPatchText(Dictionary<string, string> opts)
@@ -2128,6 +2385,7 @@ namespace HwpAiSidebar
                 bool hasLastApplied = false;
                 int lastL = 0, lastP = 0, lastPos = 0;
                 string lastReplaced = "";
+                Dictionary<string, List<int[]>> index = null;
 
                 try
                 {
@@ -2139,25 +2397,16 @@ namespace HwpAiSidebar
                         string reason = "";
                         if (pFind.Length == 0) reason = "invalid";
                         else if (IsPastDeadline(opts)) reason = "deadline";
-                        else if (!SelectPatchTarget(hwp, entry, pFind, pReplace)) reason = "not-found";
+                        // 본문은 문단 번호로, 표 칸은 찾기로 먼저 간다. 찾기가 메모를 거친 뒤 헛돌면 표 칸도 자리로 찾는다
+                        else if (!(GetObjInt(entry, "bodyPara", -1) >= 0 && SelectMarkTarget(hwp, entry, pFind, opts, ref index))
+                            && !SelectPatchTarget(hwp, entry, pFind, pReplace)
+                            && !(GetObjInt(entry, "bodyPara", -1) < 0 && SelectMarkTarget(hwp, entry, pFind, opts, ref index))) reason = "not-found";
                         else
                         {
                             int sL, sP, sPos, eL, eP, ePos, selMode;
                             TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out selMode);
 
-                            // 기존 글자모양·문단모양·스타일·구역을 유지하면서 선택 텍스트만 직접 치환
-                            if (pReplace.Length == 0)
-                            {
-                                hwp.Run("Delete");
-                            }
-                            else
-                            {
-                                dynamic act = hwp.HAction;
-                                dynamic pset = hwp.HParameterSet.HInsertText;
-                                act.GetDefault("InsertText", pset.HSet);
-                                pset.Text = pReplace;
-                                act.Execute("InsertText", pset.HSet);
-                            }
+                            ReplaceSelectedText(hwp, pFind, pReplace);
                             appliedCount++;
                             hasLastApplied = true;
                             lastL = sL; lastP = sP; lastPos = sPos;
@@ -2170,7 +2419,7 @@ namespace HwpAiSidebar
                     if (appliedCount == 0 && hasOrigPos)
                     {
                         try { hwp.Run("Cancel"); } catch { }
-                        try { hwp.SetPos(origList, origPara, origPos); } catch { }
+                        GoTo(hwp, origList, origPara, origPos);
                     }
                 }
                 finally
@@ -2185,7 +2434,7 @@ namespace HwpAiSidebar
                     if (hasLastApplied)
                     {
                         try { hwp.Run("Cancel"); } catch { }
-                        try { hwp.SetPos(lastL, lastP, lastPos); } catch { }
+                        GoTo(hwp, lastL, lastP, lastPos);
                         if (!string.IsNullOrEmpty(lastReplaced))
                         {
                             try { ExecRepeatFind(hwp, lastReplaced, 0); } catch { }
@@ -2222,6 +2471,218 @@ namespace HwpAiSidebar
                     { "textHash", appliedCount == 0 ? hashBefore : ComputeTextHash(hwp) },
                     { "failedCount", failedCount },
                     { "located", hasLastApplied }
+                };
+            }
+            finally
+            {
+                ReleaseRotList(allItems);
+            }
+        }
+
+        /// 문단 글 -> 그 글을 가진 문단들의 (리스트, 문단 번호). 메모는 뺀다. 문서 순서대로 담는다
+        private static Dictionary<string, List<int[]>> BuildParagraphIndex(dynamic hwp, Dictionary<string, string> opts)
+        {
+            var index = new Dictionary<string, List<int[]>>(StringComparer.Ordinal);
+            var memoLists = new Dictionary<int, bool>();
+            // 지운 표의 번호는 비어 있을 수 있어 연달아 없을 때만 끝으로 본다
+            for (int list = 0, absent = 0; absent < 40 && !IsPastDeadline(opts); list++)
+            {
+                int l, p, at;
+                try { hwp.Run("Cancel"); } catch { }
+                try { hwp.SetPos(list, 0, 0); } catch { }
+                GetCaretPos(hwp, out l, out p, out at);
+                if (l != list) { absent++; continue; }
+                absent = 0;
+                if (IsMemoList(hwp, list, memoLists))
+                {
+                    try { hwp.Run("CloseEx"); } catch { }
+                    continue;
+                }
+                for (int para = 0; !IsPastDeadline(opts); para++)
+                {
+                    if (para > 0)
+                    {
+                        try { hwp.Run("Cancel"); } catch { }
+                        try { hwp.SetPos(list, para, 0); } catch { }
+                        GetCaretPos(hwp, out l, out p, out at);
+                        if (l != list || p != para) break;
+                    }
+                    string text = CompactForCompare(GetParagraphTextAt(hwp, list, para));
+                    if (text.Length == 0) continue;
+                    List<int[]> places;
+                    if (!index.TryGetValue(text, out places)) index[text] = places = new List<int[]>();
+                    places.Add(new[] { list, para });
+                }
+            }
+            return index;
+        }
+
+        private static string RangeText(dynamic hwp, int list, int para, int from, int to)
+        {
+            return to > from && SelectRange(hwp, list, para, from, to) ? DecodeEntities(GetSelectedTextTrimmed(hwp)) : "";
+        }
+
+        /// 문단 안 글자 순번(offset)으로 find 를 선택한다. 메모·개체는 글자 없이 자리만 차지하므로 모자란 만큼 뒤로 옮겨 가며 맞춘다
+        private static bool SelectByOffset(dynamic hwp, int list, int para, int offset, int numberLen, string find)
+        {
+            int from = offset;
+            for (int i = 0; i < 40 && offset > 0; i++)
+            {
+                string text = RangeText(hwp, list, para, 0, from);
+                if (text.Length == 0) { from++; continue; }
+                int lack = offset - (text.Length - numberLen);
+                if (lack == 0) break;
+                if (lack < 0) return false;
+                from += lack;
+            }
+            int to = from + find.Length;
+            for (int i = 0; i < 40; i++)
+            {
+                string text = RangeText(hwp, list, para, from, to);
+                if (offset == 0 && numberLen > 0 && text.Length > numberLen) text = text.Substring(numberLen);
+                if (MatchesExpectedPatchSelection(text, find, "")) return true;
+                int lack = find.Length - text.Length;
+                if (text.Length == 0) lack = 1;
+                if (lack <= 0) return false;
+                to += lack;
+            }
+            return false;
+        }
+
+        /// 자리로 찾지 못한 것만 한글의 찾기로 찾는다. 오래 걸리므로 모두 합쳐 8초까지만 쓴다
+        private static bool FindMarkTarget(dynamic hwp, Dictionary<string, object> entry, string find, System.Diagnostics.Stopwatch spent)
+        {
+            if (spent.ElapsedMilliseconds > 8000) return false;
+            spent.Start();
+            try { return SelectPatchTarget(hwp, entry, find, ""); }
+            finally { spent.Stop(); }
+        }
+
+        /// 형광펜 자리를 문단의 자리로 바로 선택한다. 한글의 찾기는 메모를 한 번 훑고 나면 같은 문서에서 계속 헛돌아 쓰지 않는다
+        private static bool SelectMarkTarget(dynamic hwp, Dictionary<string, object> entry, string find, Dictionary<string, string> opts, ref Dictionary<string, List<int[]>> index)
+        {
+            string para = GetObjStr(entry, "para");
+            int list = 0, number = GetObjInt(entry, "bodyPara", -1);
+            if (para.Length == 0) return false;
+            if (number < 0)
+            {
+                // 칠할 때 적어 둔 자리에 같은 글이 있으면 문서를 훑지 않는다
+                string[] place = GetObjStr(entry, "place").Split('/');
+                int placeList, placePara;
+                if (place.Length == 2 && int.TryParse(place[0], out placeList) && int.TryParse(place[1], out placePara)
+                    && SelectInParagraph(hwp, entry, find, para, placeList, placePara)) return true;
+                if (index == null) index = BuildParagraphIndex(hwp, opts);
+                List<int[]> places;
+                int nth = GetObjInt(entry, "paraNth", 1);
+                // 같은 글이 든 문단의 수가 다르면 몇 번째인지 믿을 수 없다
+                if (!index.TryGetValue(para, out places) || places.Count != GetObjInt(entry, "paraTotal", 1) || nth > places.Count) return false;
+                list = places[nth - 1][0];
+                number = places[nth - 1][1];
+            }
+            return SelectInParagraph(hwp, entry, find, para, list, number);
+        }
+
+        private static bool SelectInParagraph(dynamic hwp, Dictionary<string, object> entry, string find, string para, int list, int number)
+        {
+            string text = GetParagraphTextAt(hwp, list, number).Replace("\r", "").TrimEnd('\n');
+            string compact = CompactForCompare(text);
+            if (!compact.EndsWith(para, StringComparison.Ordinal)) return false;
+            // 자동 번호가 있는 문단은 글 앞에 번호가 덧붙어 나온다
+            int numberLen = compact.Length == para.Length ? 0 : text.Length - GetObjInt(entry, "paraLength", text.Length);
+            return numberLen >= 0 && SelectByOffset(hwp, list, number, GetObjInt(entry, "offset", 0), numberLen, find);
+        }
+
+        /// 고친 곳에 형광펜을 칠하거나(erase=false) 지운다. 글은 바꾸지 않고, 위치를 정확히 확인한 곳만 손댄다
+        private static Dictionary<string, object> CmdMark(Dictionary<string, string> opts)
+        {
+            var rawList = NewJson().Deserialize<object[]>(Opt(opts, "marks") ?? "");
+            if (rawList == null || rawList.Length == 0) throw new ArgumentException("--marks <json>");
+            bool erase = string.Equals(Opt(opts, "erase"), "true", StringComparison.OrdinalIgnoreCase);
+            int rgb = Convert.ToInt32((Opt(opts, "color") ?? "").TrimStart('#'), 16);
+
+            List<RotHwp> allItems = null;
+            try
+            {
+                var item = SelectInstance(opts, out allItems);
+                dynamic hwp = item.Hwp;
+                var info = DescribeInstance(item);
+                VerifyDocumentIdentity(opts, info);
+                EnsureEditable(hwp);
+                string docPath = Convert.ToString(info["docPath"]);
+                string formatBefore = ComputeFormatHash(hwp, docPath);
+
+                object origList = 0, origPara = 0, origPos = 0;
+                bool hasOrigPos = false;
+                try
+                {
+                    var p = hwp.GetPos();
+                    if (p != null) { origList = p[0]; origPara = p[1]; origPos = p[2]; hasOrigPos = true; }
+                }
+                catch { }
+
+                long topHwndVal = SafeHwnd(hwp);
+                IntPtr topPtr = topHwndVal != 0 ? new IntPtr(topHwndVal) : IntPtr.Zero;
+                List<IntPtr> frozenChildren = FreezeChildRedraw(topPtr);
+                var results = new List<Dictionary<string, object>>();
+                var fallback = new System.Diagnostics.Stopwatch();
+                try
+                {
+                    Dictionary<string, List<int[]>> index = null;
+                    foreach (object rawObj in rawList)
+                    {
+                        var entry = rawObj as Dictionary<string, object>;
+                        string find = GetObjStr(entry, "find");
+                        string reason = "", place = "";
+                        try
+                        {
+                            if (find.Length == 0) reason = "invalid";
+                            else if (IsPastDeadline(opts)) reason = "deadline";
+                            else if (!SelectMarkTarget(hwp, entry, find, opts, ref index) && !FindMarkTarget(hwp, entry, find, fallback)) reason = "not-found";
+                            else if (erase)
+                            {
+                                if (!Convert.ToBoolean(hwp.HAction.Run("MarkPenDelete"))) reason = "rejected";
+                            }
+                            else
+                            {
+                                dynamic act = hwp.HAction;
+                                dynamic pset = hwp.HParameterSet.HMarkpenShape;
+                                act.GetDefault("MarkPenShape", pset.HSet);
+                                pset.Color = hwp.RGBColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+                                int mL, mP, mPos, nL, nP, nPos, mMode;
+                                if (TryGetSelectionRange(hwp, out mL, out mP, out mPos, out nL, out nP, out nPos, out mMode)) place = mL + "/" + mP;
+                                if (!Convert.ToBoolean(act.Execute("MarkPenShape", pset.HSet))) reason = "rejected";
+                            }
+                        }
+                        catch (Exception ex) { reason = ex.Message; }
+                        results.Add(new Dictionary<string, object> { { "ok", reason.Length == 0 }, { "reason", reason }, { "place", place } });
+                    }
+                }
+                finally
+                {
+                    try { hwp.Run("Cancel"); } catch { }
+                    if (hasOrigPos)
+                    {
+                        GoTo(hwp, origList, origPara, origPos);
+                    }
+                    if (frozenChildren != null)
+                    {
+                        foreach (IntPtr child in frozenChildren)
+                        {
+                            try { SendMessage(child, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero); } catch { }
+                        }
+                    }
+                    if (topPtr != IntPtr.Zero)
+                    {
+                        try { RedrawWindow(topPtr, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW); } catch { }
+                    }
+                }
+                // 칠하면서 바뀐 것을 다음 반영 때 사용자가 고친 것으로 오해하지 않게 새 지문을 돌려준다
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "results", results },
+                    { "formatBefore", formatBefore },
+                    { "formatHash", formatBefore.Length == 0 ? "" : ComputeFormatHash(hwp, docPath) }
                 };
             }
             finally
