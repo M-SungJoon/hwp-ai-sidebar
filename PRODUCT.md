@@ -40,7 +40,7 @@ Unlike standalone web AI chats or separate HWPX web editors, `한글 AI 검토` 
 ## Capabilities and Constraints
 
 - **Confirmed capabilities:**
-  - Saved reviews (`저장된 검토`): every review is stored automatically on this PC and can be reopened later with its proposal states; if the same document is open in Hangul it reconnects for applying (`src/reviews.mjs`, `data/review-index.json`).
+  - Saved reviews (`저장된 검토`): every review is stored automatically on this PC and can be reopened later with its proposal states; reopening also opens the source file in Hangul when it is closed, then reconnects and docks beside it (`src/reviews.mjs`, `data/review-index.json`).
   - Windows ROT (`!HwpObject.*`) bridge (`scripts/hwp-bridge-worker.ps1`) supporting snapshot extraction (`.hwpx` direct copy, `.hwp` background conversion, unsaved block export), text selection capture, text location jumping (`RepeatFind`), security module DLL registration, and automatic original backups (`data/backups/`).
   - Auto-docking Edge/Chrome app window (`scripts/hwp-dock.ps1`) with toggleable docking, left/right side, and width (`340–720px`).
   - Two Hangul apply modes: `본문 교체` (keeps current window open, supports `Ctrl+Z`) and `파일 다시 열기` (100% page/layout preservation; preserves original `.hwp` and saves alongside as `_AI반영_*.hwpx`), plus optional Track Changes (`변경추적 포함`).

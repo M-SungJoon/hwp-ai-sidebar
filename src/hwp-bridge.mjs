@@ -186,6 +186,11 @@ export async function getHwpStatus() {
   return runBridge('status', {}, 15_000);
 }
 
+/** 한글에서 파일을 연다. 창이 뜰 때까지 기다리지 않는다 */
+export async function openFileInHwp(filePath) {
+  return runBridge('open-file', { path: filePath }, 15_000);
+}
+
 export async function getHwpDocState(target) {
   return runBridge('doc-state', targetOpts(target), 30_000);
 }

@@ -215,6 +215,7 @@ namespace HwpAiSidebar
             {
                 case "status": return CmdStatus();
                 case "doc-state": return CmdDocState(opts);
+                case "open-file": return CmdOpenFile(opts);
                 case "snapshot": return CmdSnapshot(opts);
                 case "apply": return CmdApply(opts);
                 case "patch-text": return CmdPatchText(opts);
@@ -539,6 +540,43 @@ namespace HwpAiSidebar
                 { "pageCount", SafeInt(() => hwp.PageCount) },
                 { "hasSelection", hasSelection }
             };
+        }
+
+        // 한글 실행 파일 경로(COM 등록 정보). 확장자 연결은 다른 프로그램으로 바뀌어 있을 수 있어 쓰지 않는다
+        private static string FindHangulExe()
+        {
+            try
+            {
+                Type t = Type.GetTypeFromProgID("HWPFrame.HwpObject");
+                if (t == null) return "";
+                foreach (var view in new[] { Microsoft.Win32.RegistryView.Registry32, Microsoft.Win32.RegistryView.Registry64 })
+                {
+                    using (var root = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.ClassesRoot, view))
+                    using (var key = root.OpenSubKey("CLSID\\" + t.GUID.ToString("B") + "\\LocalServer32"))
+                    {
+                        string cmd = key == null ? "" : Convert.ToString(key.GetValue(null)) ?? "";
+                        int end = cmd.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                        if (end < 0) continue;
+                        string exe = cmd.Substring(0, end + 4).Trim().Trim('"');
+                        if (File.Exists(exe)) return exe;
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private static Dictionary<string, object> CmdOpenFile(Dictionary<string, string> opts)
+        {
+            string file = Opt(opts, "path");
+            string ext = (Path.GetExtension(file) ?? "").ToLowerInvariant();
+            if ((ext != ".hwp" && ext != ".hwpx") || !Path.IsPathRooted(file) || !File.Exists(file))
+                throw new InvalidOperationException("\uC5F4 \uD55C\uAE00 \uBB38\uC11C\uB97C \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");
+            string exe = FindHangulExe();
+            if (exe == "")
+                throw new InvalidOperationException("\uD55C\uAE00 \uC2E4\uD589 \uD30C\uC77C\uC744 \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
+            using (Process.Start(new ProcessStartInfo { FileName = exe, Arguments = "\"" + file + "\"", UseShellExecute = true })) { }
+            return new Dictionary<string, object> { { "ok", true } };
         }
 
         private static Dictionary<string, object> CmdStatus()

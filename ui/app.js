@@ -2782,7 +2782,7 @@ async function openReview(docId) {
   if (state.busy) return;
   state.busy = true;
   renderHeader();
-  showAlert('저장된 검토를 여는 중입니다...', 'info', 0);
+  showAlert('저장된 검토와 한글 문서를 여는 중입니다...', 'info', 0);
   try {
     const res = await api('/api/sidebar/reviews/open', {
       method: 'POST',
@@ -2796,8 +2796,8 @@ async function openReview(docId) {
     await pollState();
     showAlert(res.connected
       ? `"${res.session.sourceName}" 검토를 열고 한글 문서에 연결했습니다.`
-      : `"${res.session.sourceName}" 검토를 열었습니다. 한글에 반영하려면 한글에서 이 문서를 연 뒤 [문서 불러오기]를 눌러 주세요.`,
-    res.connected ? 'success' : 'info', res.connected ? 4000 : 9000);
+      : `"${res.session.sourceName}" 검토 내용만 열었습니다. ${res.reason}`,
+    res.connected ? 'success' : 'info', res.connected ? 4000 : 15000);
   } catch (e) {
     showAlert(e.message, 'error');
   } finally {

@@ -13,6 +13,7 @@ import {
   locateTextInHwp,
   getHwpSelection,
   getHwpDocState,
+  openFileInHwp,
   registerSecurityModule,
   stopHwpBridge,
 } from './hwp-bridge.mjs';
@@ -53,6 +54,9 @@ import {
 import { UpdateManager, cleanupOldUpdateFiles } from './updater.mjs';
 
 const SIDEBAR_PORT = Number(process.env.SIDEBAR_PORT || 18787);
+
+// 큰 문서는 한글이 여는 데 오래 걸린다
+const OPEN_WAIT_MS = 45_000;
 
 ensureDataDirs();
 
@@ -518,15 +522,43 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     res.json({ ok: true, reviews: await listReviews() });
   }));
 
+  async function findReviewWindow(review) {
+    const hwp = await getHwpStatus().catch(() => null);
+    const matches = (hwp?.instances || []).map((x, index) => ({ ...x, index }))
+      .filter((x) => isSameSource(review, { path: x.docPath, name: x.docName }));
+    return matches.length === 1 || review.sourcePath ? matches[0] || null : null;
+  }
+
+  /** 검토한 파일을 한글에서 열고 창이 뜨기를 기다린다. 열지 못하면 이유를 돌려준다 */
+  async function openReviewFile(review) {
+    if (!review.sourcePath) {
+      return { reason: '이 검토에는 파일 위치가 기록되어 있지 않습니다. 한글에서 문서를 직접 열어 한 번 연결하면 다음부터 함께 열립니다.' };
+    }
+    if (!fs.existsSync(review.sourcePath)) {
+      return { reason: `문서 파일을 찾을 수 없습니다(${review.sourcePath}). 옮기거나 이름을 바꿨다면 한글에서 직접 열어 주세요.` };
+    }
+    try {
+      await openFileInHwp(review.sourcePath);
+    } catch (err) {
+      return { reason: `한글에서 문서를 열지 못했습니다: ${err.message}` };
+    }
+    const until = Date.now() + OPEN_WAIT_MS;
+    while (Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const inst = await findReviewWindow(review);
+      if (inst) return { inst };
+    }
+    return { reason: '한글에서 문서가 열리는지 확인하지 못했습니다. 한글에 안내창이 떠 있으면 닫고 [문서 불러오기]를 눌러 주세요.' };
+  }
+
   app.post('/api/sidebar/reviews/open', wrap((req, res) => hwpSync.exclusive(async () => {
     const review = (await listReviews()).find((r) => r.docId === req.body?.docId);
     if (!review) return res.status(404).json({ ok: false, error: '저장된 검토를 찾을 수 없습니다. 목록을 다시 열어 확인해 주세요.' });
 
-    // 그 문서가 한글에 열려 있으면 한글의 현재 내용에 맞춰 이어서 반영할 수 있게 연결한다
-    const hwp = await getHwpStatus().catch(() => null);
-    const matches = (hwp?.instances || []).map((x, index) => ({ ...x, index }))
-      .filter((x) => isSameSource(review, { path: x.docPath, name: x.docName }));
-    const inst = matches.length === 1 || review.sourcePath ? matches[0] : null;
+    // 그 문서를 한글에서 찾고, 닫혀 있으면 연다. 한글의 현재 내용에 맞춰 이어서 반영할 수 있게 연결한다
+    let inst = await findReviewWindow(review);
+    let reason = '';
+    if (!inst) ({ inst = null, reason = '' } = await openReviewFile(review));
     if (inst) {
       const outPath = path.join(SNAPSHOT_DIR, `snap_${Date.now()}.hwpx`);
       const snap = await snapshotHwpDocument({ outPath, index: inst.index, hwnd: Number(inst.hwnd) || 0, saveFirst: false });
@@ -564,7 +596,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       });
       writeDockState({ targetHwnd: 0, targetDocName: '' });
     }
-    res.json({ ok: true, session: sessionView(), connected: Boolean(inst) });
+    res.json({ ok: true, session: sessionView(), connected: Boolean(inst), reason });
   })));
 
   // AI 검토 요청 생성 (문서 전체 또는 한글 드래그 선택 영역 + 참고 자료 첨부 + 문장 구성 유지 옵션 지원)
