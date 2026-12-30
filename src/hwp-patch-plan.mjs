@@ -145,6 +145,9 @@ function alignParagraphs(mirror, core, groups) {
   return pairs;
 }
 
+/** 고정폭 빈칸의 수. 한글은 이 글자를 자리로는 세지만 글로 내보낼 때는 뺀다 */
+const fixedSpaces = (s) => s.split('\u2007').length - 1;
+
 /**
  * 한글의 찾기를 쓰지 않고 문단의 자리로 바로 가기 위한 정보. 글이 같은 문단은 몇 번째인지로 가린다.
  * now = 지금 한글에 있을 문단 글(같은 문단의 앞선 수정이 들어간 것)
@@ -158,10 +161,12 @@ export function paragraphPlaces(mirror) {
   });
   return (idx, pos, now = mirror[idx].text) => ({
     para: compactText(now),
+    paraKey: order[idx].text,
     paraNth: order[idx].nth,
     paraTotal: total.get(order[idx].text),
-    paraLength: now.length,
+    paraLength: now.length - fixedSpaces(now),
     offset: pos,
+    offsetHidden: fixedSpaces(now.slice(0, pos)),
   });
 }
 

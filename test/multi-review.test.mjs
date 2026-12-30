@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createMultiReview } from '../src/multi-review.mjs';
 import { assertOpenableHwp, editHwpx, hashOf, listFolder, readUnits, resolveInside, resolveRoot } from '../src/multi-files.mjs';
-import { buildReviewPrompt, findQuote, parseFindings, pickUnits, shareBudget, unitsFromText, verifyFindings } from '../src/multi-units.mjs';
+import { patchEntry, selectEntry } from '../src/multi-hangul.mjs';
+import { buildReviewPrompt, evidenceSpot, findQuote, parseFindings, pickUnits, shareBudget, unitsFromText, verifyFindings } from '../src/multi-units.mjs';
 
 const SAMPLE = fs.readFileSync(new URL('../vendor/hwpxcowork/server/examples/tutorial-agency-skill/attachments/a1.hwpx', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hwp-multi-test-'));
@@ -17,14 +18,15 @@ function setup(answer, extra = {}) {
   const base = path.join(tmp, String(++seq));
   const root = path.join(base, 'docs');
   fs.mkdirSync(root, { recursive: true });
+  const { hangul, ...rest } = extra;
   const env = { root, base, sent: [], open: { paths: [], titles: [] }, stateFile: path.join(base, 'multi.json'), backupDir: path.join(base, 'backups') };
   env.create = () => createMultiReview({
     stateFile: env.stateFile,
     backupDir: env.backupDir,
     askAi: async (req) => { env.sent.push(req); return typeof answer === 'function' ? answer(req) : JSON.stringify(answer); },
-    openInHangul: async () => { if (env.open instanceof Error) throw env.open; return env.open; },
+    hangul: { openDocs: async () => { if (env.open instanceof Error) throw env.open; return env.open; }, focus: async () => env.window || null, ...hangul },
     companyOf: (p) => `회사-${p}`,
-    ...extra,
+    ...rest,
   });
   env.put = (name, data) => { const p = path.join(root, name); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, data); return p; };
   env.multi = env.create();
@@ -32,8 +34,20 @@ function setup(answer, extra = {}) {
 }
 const evidence = (file, line, quote, value) => ({ file, line, quote, value });
 const finding = (o) => ({ kind: 'mismatch', category: 'number', title: '제목', reason: '이유', correction: '', evidence: [], ...o });
+async function approval(multi, names, req = {}) {
+  if (!names.length) return undefined;
+  let id;
+  await assert.rejects(multi.start({ provider: 'codex', ...req }), (e) => {
+    assert.equal(e.code, 'AI_TRANSFER_NOTICE');
+    assert.deepEqual(e.payload.files.map((f) => f.rel), names);
+    id = e.payload.confirmationId;
+    return Boolean(id);
+  });
+  return id;
+}
+
 async function run(multi, names, req = {}) {
-  await multi.start({ provider: 'codex', acknowledge: names, ...req });
+  await multi.start({ provider: 'codex', acknowledge: await approval(multi, names, req), ...req });
   await multi.settled();
   return multi.view();
 }
@@ -103,6 +117,27 @@ test('처음 보내는 파일은 이름을 알리고 확인받은 뒤에만 AI�
   await assert.rejects(multi.start({ provider: 'claude-code' }), (e) => e.payload.files.length === 3, '다른 회사에는 다시 묻는다');
 });
 
+test('전송 확인은 같은 폴더, 파일 목록, AI 제공자에 한 번만 유효하다', async () => {
+  const { root, put, multi, sent } = setup({ findings: [], more: false });
+  const names = ['a.txt', 'b.txt'];
+  for (const name of names) { put(name, '기존'); put('새사업/' + name, '다른 문서'); }
+  multi.link(root, names);
+  const old = await approval(multi, names);
+  multi.link(path.join(root, '새사업'), names);
+  const denied = (acknowledge, provider = 'codex') =>
+    assert.rejects(multi.start({ provider, acknowledge }), { code: 'AI_TRANSFER_NOTICE' });
+  await denied(old);
+  await denied(names);
+  await denied(await approval(multi, names), 'claude-code');
+  const current = await approval(multi, names);
+  assert.equal(sent.length, 0);
+  await multi.start({ provider: 'codex', acknowledge: current });
+  await multi.settled();
+  await denied(current);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].prompt, /다른 문서/);
+});
+
 test('원문에서 확인되지 않는 인용은 빼고, 확인된 인용은 원문 글자로 보여 준다', () => {
   const files = [
     { id: 'F1', ext: '.txt', units: unitsFromText('1. 개요\n총사업비는 1,200백만원이다.\n기간은 3년이다.', '.txt') },
@@ -156,7 +191,7 @@ test('검토를 취소하면 늦게 온 답을 쓰지 않고, 도는 동안에�
   const { root, put, multi } = setup(() => new Promise((r) => { release = r; }));
   put('a.txt', '가'); put('b.txt', '나');
   multi.link(root, ['a.txt', 'b.txt']);
-  await multi.start({ provider: 'codex', acknowledge: ['a.txt', 'b.txt'] });
+  await multi.start({ provider: 'codex', acknowledge: await approval(multi, ['a.txt', 'b.txt']) });
   assert.throws(() => multi.link(root, []), (e) => e.code === 'BUSY');
   await assert.rejects(multi.start({ provider: 'codex' }), (e) => e.code === 'BUSY');
   assert.equal(multi.cancel().run.status, 'cancelled');
@@ -193,16 +228,46 @@ async function hwpxCase() {
   return env;
 }
 
+test('재검토 중 완료 표시는 잠기고 취소하면 보존되며 새 결과에는 이어지지 않는다', async () => {
+  const { multi, view } = await hwpxCase();
+  const req = { reviewId: view.review.id, findingId: 1, done: true };
+  multi.setDone(req);
+  const review = multi.start({ provider: 'codex' });
+  assert.throws(() => multi.setDone({ ...req, done: false }), { code: 'BUSY' });
+  multi.cancel();
+  await review.catch((err) => assert.equal(err.code, 'ABORTED'));
+  await multi.settled();
+  assert.equal(multi.view().review.findings[0].done, true);
+  const next = await run(multi, []);
+  assert.notEqual(next.review.id, req.reviewId);
+  assert.equal(next.review.findings[0].done, false);
+  assert.throws(() => multi.setDone(req), { code: 'STALE_REVIEW' });
+});
+
 test('검토만으로는 원본이 바뀌지 않고, 양쪽 원문과 위치가 함께 나온다', async () => {
   const { a, view, sent } = await hwpxCase();
   assert.equal(hashOf(fs.readFileSync(a)), hashOf(SAMPLE));
   const [f] = view.review.findings;
   assert.deepEqual(f.evidence.map((e) => [e.name, e.value]), [['a.hwpx', A], ['b.hwpx', B], ['c.txt', A]]);
   assert.match(f.evidence[0].label, /^표 2 · 1행$/);
-  assert.deepEqual(f.evidence[0].suggestions, [{ label: 'b.hwpx 내용으로', text: B }]);
+  assert.deepEqual(f.evidence[0].suggestions, [{ label: 'b.hwpx 내용으로', text: B, sourceIndex: 1, value: B }]);
   assert.deepEqual(f.evidence[2].suggestions, [], 'HWPX 가 아닌 파일은 고치지 않는다');
   assert.equal(sent.length, 1);
   assert.match(sent[0].prompt, /a\.hwpx/);
+});
+
+test('연결이 달라지면 이전 폴더 확인 없이 수정하거나 되돌릴 수 없다', async () => {
+  const { multi, root, view, a } = await hwpxCase();
+  const req = { reviewId: view.review.id, findingId: 1, index: 0, text: B };
+  assert.equal(view.review.previous, false);
+  assert.equal(multi.link(root, ['b.hwpx', 'c.txt']).review.previous, true);
+  await assert.rejects(multi.fix(req), { code: 'PREVIOUS_REVIEW' });
+  await assert.rejects(multi.fix({ ...req, confirmedRoot: 'other' }), { code: 'PREVIOUS_REVIEW' });
+  await multi.fix({ ...req, confirmedRoot: root });
+  await assert.rejects(multi.undo(req), { code: 'PREVIOUS_REVIEW' });
+  assert.equal(multi.link(root, ['b.hwpx', 'c.txt', 'a.hwpx']).review.previous, false);
+  await multi.undo(req);
+  assert.equal(hashOf(fs.readFileSync(a)), hashOf(SAMPLE));
 });
 
 test('고른 파일에만 반영하고, 되돌리면 처음과 같은 파일이 된다', async () => {
@@ -216,6 +281,7 @@ test('고른 파일에만 반영하고, 되돌리면 처음과 같은 파일이 
   assert.deepEqual(await env.textOf(a), env.units.map((t) => t.replace(A, B)), '그 문구 말고는 그대로다');
   assert.equal(hashOf(fs.readFileSync(b)), beforeB);
   assert.equal(view.review.findings[0].evidence[0].applied.text, B);
+  assert.equal(view.review.findings[0].evidence[0].applied.value, B);
   await assert.rejects(multi.fix({ reviewId, findingId: 1, index: 0, text: B }), /이미 반영/);
   assert.deepEqual(fs.readdirSync(env.root).sort(), ['a.hwpx', 'b.hwpx', 'c.txt'], '임시 파일이 남지 않는다');
 
@@ -249,7 +315,7 @@ test('한글에서 열린 파일, 바뀐 파일, 고칠 수 없는 형식에는 
   env.open = { paths: [], titles: [] };
   assert.equal(hashOf(fs.readFileSync(a)), hashOf(SAMPLE));
 
-  await assert.rejects(multi.fix({ ...req, index: 2 }), /HWPX 파일만/);
+  await assert.rejects(multi.fix({ ...req, index: 2 }), /한글 파일\(HWPX·HWP\)만/);
   await assert.rejects(multi.fix({ ...req, text: A }), /원문과 같습니다/);
   await assert.rejects(multi.fix({ ...req, text: ' ' }), /입력/);
   await assert.rejects(multi.fix({ ...req, reviewId: 'x' }), (e) => e.code === 'STALE_REVIEW');
@@ -274,7 +340,7 @@ test('HWP는 한글로 변환해 읽고, 암호나 DRM이 있으면 한글을 �
   let converted = 0;
   let broken = false;
   const { root, put, multi, create } = setup({ findings: [], more: false }, {
-    convertHwp: async () => { converted++; if (broken) throw new Error('한글이 설치되어 있지 않습니다.'); return SAMPLE; },
+    hangul: { convert: async () => { converted++; if (broken) throw new Error('한글이 설치되어 있지 않습니다.'); return SAMPLE; } },
   });
   put('a.hwp', fakeHwp(1)); put('b.txt', '가'); put('암호.hwp', fakeHwp(3)); put('보안.hwp', fakeHwp(17)); put('아님.hwp', 'x');
   multi.link(root, ['a.hwp', 'b.txt', '암호.hwp', '보안.hwp', '아님.hwp']);
@@ -282,7 +348,7 @@ test('HWP는 한글로 변환해 읽고, 암호나 DRM이 있으면 한글을 �
   const by = Object.fromEntries(v.files.map((f) => [f.name, f]));
   assert.equal(by['a.hwp'].status, 'ok');
   assert.ok(by['a.hwp'].chars > 1000);
-  assert.equal(by['a.hwp'].fixable, false, 'HWP 원본에는 반영하지 않는다');
+  assert.equal(by['a.hwp'].fixable, true);
   assert.match(by['암호.hwp'].error, /암호가 걸린/);
   assert.match(by['보안.hwp'].error, /DRM/);
   assert.match(by['아님.hwp'].error, /DRM/);
@@ -298,4 +364,91 @@ test('HWP는 한글로 변환해 읽고, 암호나 DRM이 있으면 한글을 �
   const w = await run(again, []).catch((e) => e);
   assert.match(w.message, /두 개 이상/);
   assert.match(again.view().files[0].error, /변환해야 하는데 실패했습니다\. 한글이 설치되어/);
+});
+
+/** 한글 대신 엔진으로 HWP 를 흉내 낸다. 가짜 HWP = 머리 1024바이트 + HWPX */
+const wrapHwp = (hwpx, flags = 1) => Buffer.concat([fakeHwp(flags), hwpx]);
+const applyEntry = async (hwpx, entry, next) => {
+  const { paras } = await readUnits(hwpx, 'x.hwpx');
+  const p = paras[entry.index];
+  assert.equal(p.text.slice(entry.pos, entry.pos + entry.find.length), entry.find, '계획한 자리에 그 글이 있다');
+  const text = next ?? p.text.slice(0, entry.pos) + entry.replace + p.text.slice(entry.pos + entry.find.length);
+  return Buffer.from((await editHwpx(hwpx, { ref: p.ref, paraText: p.text.replace(/[\t\n]/g, ' '), start: 0, before: p.text.replace(/[\t\n]/g, ' ') }, text)).bytes);
+};
+
+async function hwpCase() {
+  const { units, paras } = await readUnits(SAMPLE, 'a.hwpx');
+  const para = paras.find((p) => p.ref.includes('/n') && p.text.trim().length > 8 && !/[\t\n]/.test(p.text));
+  const line = units.find((u) => u.segs.some((s) => s.ref === para.ref));
+  const value = para.text.trim().slice(0, 6).trimEnd();
+  const calls = [];
+  const env = setup({ findings: [finding({ kind: 'error', evidence: [evidence('F1', line.n, value, value)] })], more: false }, {
+    hangul: {
+      convert: async (b) => b.subarray(1024),
+      patch: async (b, entry) => { calls.push('patch'); const x = await applyEntry(b.subarray(1024), entry, env.wrong); return { hwp: wrapHwp(x), hwpx: x }; },
+      patchOpen: async (inst, entry) => { calls.push('open'); fs.writeFileSync(env.file, wrapHwp(await applyEntry(fs.readFileSync(env.file).subarray(1024), entry))); },
+      show: async (full) => { calls.push('show'); env.shown = full; return { hwnd: 1 }; },
+      select: async (inst, entry) => { env.selected = entry; return true; },
+    },
+  });
+  env.file = env.put('a.hwp', wrapHwp(SAMPLE)); env.put('b.txt', '가');
+  env.multi.link(env.root, ['a.hwp', 'b.txt']);
+  const v = await run(env.multi, ['a.hwp', 'b.txt']);
+  const textOf = async () => (await readUnits(fs.readFileSync(env.file).subarray(1024), 'x.hwpx')).paras;
+  return Object.assign(env, { calls, value, para, paras, textOf, req: { reviewId: v.review.id, findingId: 1, index: 0 }, original: hashOf(fs.readFileSync(env.file)) });
+}
+
+test('HWP도 고른 문구만 고치고, 되돌리면 처음과 같은 파일이 된다', async () => {
+  const env = await hwpCase();
+  const { multi, req, paras, para } = env;
+  const { backupPath } = await multi.fix({ ...req, text: '바꾼 글' });
+  assert.match(path.basename(backupPath), /^a_backup_.*\.hwp$/);
+  assert.deepEqual(env.calls, ['patch']);
+  const want = paras.map((p) => (p.ref === para.ref ? { ...p, text: p.text.replace(env.value, '바꾼 글') } : p));
+  assert.deepEqual(await env.textOf(), want);
+  await multi.locate(req);
+  assert.equal(env.selected.find, '바꾼 글', '반영한 뒤에는 바뀐 글을 보여 준다');
+  await multi.undo(req);
+  assert.equal(hashOf(fs.readFileSync(env.file)), env.original);
+
+  env.wrong = '엉뚱하게 바뀐 문단';
+  await assert.rejects(multi.fix({ ...req, text: '바꾼 글' }), (e) => e.code === 'EDIT_FAILED');
+  assert.equal(hashOf(fs.readFileSync(env.file)), env.original, '결과가 예상과 다르면 원본을 바꾸지 않는다');
+});
+
+test('한글에 열린 파일은 그 창에서 고치고 되돌린다. 저장하지 않은 수정이 있으면 손대지 않는다', async () => {
+  const env = await hwpCase();
+  env.open = { paths: [env.file], titles: [] };
+  env.window = { hwnd: 1, isModified: true };
+  await assert.rejects(env.multi.fix({ ...env.req, text: '바꾼 글' }), (e) => e.code === 'HWP_MODIFIED');
+  assert.deepEqual(env.calls, []);
+  env.window = { hwnd: 1, isModified: false };
+  await env.multi.fix({ ...env.req, text: '바꾼 글' });
+  await env.multi.undo(env.req);
+  assert.deepEqual(env.calls, ['open', 'open']);
+  assert.deepEqual(await env.textOf(), env.paras);
+});
+
+test('위치 보기는 근거의 글을 한글에서 고르게 하고, 한글 파일이 아니면 거절한다', async () => {
+  const env = await hwpCase();
+  assert.deepEqual(await env.multi.locate(env.req), { found: true });
+  assert.equal(env.shown, fs.realpathSync(env.file));
+  assert.equal(env.selected.find, env.value);
+  assert.equal(env.selected.ref, env.para.ref);
+  assert.equal(hashOf(fs.readFileSync(env.file)), env.original);
+
+  const hwpx = await hwpxCase();
+  await assert.rejects(hwpx.multi.locate({ reviewId: hwpx.view.review.id, findingId: 1, index: 2 }), /한글 파일만/);
+  // 여러 칸에 걸친 근거는 첫 칸을 고른다. 탭은 넘지 않는다
+  const paras = [{ ref: 's0/p0', text: '가' }, { ref: 's0/p1/n1', text: ' 총액\t10' }, { ref: 's0/p1/n2', text: '20' }];
+  const units = [{ n: 1, text: ' 총액 10 | 20', segs: [{ ref: 's0/p1/n1', start: 0, end: 6 }, { ref: 's0/p1/n2', start: 9, end: 11 }] }];
+  const spot = evidenceSpot({ units, paras }, { line: 1, quote: '총액 10 | 20', value: '총액 10 | 20', valueStart: 0 });
+  assert.deepEqual(spot, { index: 1, start: 1, length: 5 });
+  assert.equal(selectEntry(paras, spot).find, '총액');
+  assert.throws(() => patchEntry([{ ref: 's0/p0', text: '가'.repeat(300) }], 0, '나'.repeat(300)), (e) => e.code === 'TOO_LONG');
+});
+
+test('배포용 HWP는 읽기만 한다', async () => {
+  const { units, fixable, locked } = await readUnits(wrapHwp(SAMPLE, 5), 'a.hwp', async () => SAMPLE);
+  assert.ok(units.length && !fixable && locked);
 });

@@ -219,6 +219,9 @@ namespace HwpAiSidebar
                 case "doc-state": return CmdDocState(opts);
                 case "open-file": return CmdOpenFile(opts);
                 case "convert": return CmdConvert(opts);
+                case "patch-file": return CmdPatchFile(opts);
+                case "focus-file": return CmdFocusFile(opts);
+                case "select-text": return CmdSelectText(opts);
                 case "snapshot": return CmdSnapshot(opts);
                 case "apply": return CmdApply(opts);
                 case "patch-text": return CmdPatchText(opts);
@@ -322,8 +325,26 @@ namespace HwpAiSidebar
             }
         }
 
+        // 우리가 창 없이 띄운 한글의 이름. 끝낸 뒤에도 목록에 몇 초 남고, 그동안 말을 걸면 멈추거나 오류가 난다
+        private static readonly HashSet<string> hiddenMonikers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// 창 번호. 읽지 못하면 0 (SafeHwnd 와 달리 다른 창의 번호로 대신하지 않는다)
+        private static long OwnHwnd(dynamic hwp)
+        {
+            object wins = null, win = null;
+            try
+            {
+                wins = hwp.XHwpWindows;
+                win = ((dynamic)wins).Active_XHwpWindow;
+                return Convert.ToInt64(((dynamic)win).WindowHandle);
+            }
+            catch { return 0; }
+            finally { ReleaseCom(win); ReleaseCom(wins); }
+        }
+
         private static List<RotHwp> EnumerateRunningHangul()
         {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var result = new List<RotHwp>();
             IRunningObjectTable rot = null;
             IBindCtx bindCtx = null;
@@ -348,10 +369,15 @@ namespace HwpAiSidebar
                         if (!string.IsNullOrEmpty(displayName) &&
                             displayName.StartsWith("!HwpObject", StringComparison.OrdinalIgnoreCase))
                         {
+                            seen.Add(displayName);
+                            if (hiddenMonikers.Contains(displayName)) continue;
                             object comObj;
                             rot.GetObject(monikers[0], out comObj);
                             if (comObj != null)
                             {
+                                // 끝나는 중인 한글은 목록에 잠깐 남아 있다. 응답하지 않으면 뺀다
+                                try { ReleaseCom(((dynamic)comObj).XHwpWindows); }
+                                catch { ReleaseCom(comObj); continue; }
                                 result.Add(new RotHwp
                                 {
                                     Index = idx++,
@@ -378,6 +404,7 @@ namespace HwpAiSidebar
                 if (bindCtx != null) try { Marshal.ReleaseComObject(bindCtx); } catch { }
                 if (rot != null) try { Marshal.ReleaseComObject(rot); } catch { }
             }
+            hiddenMonikers.IntersectWith(seen);
             return result;
         }
 
@@ -724,11 +751,22 @@ namespace HwpAiSidebar
         }
 
         /// 본문 텍스트 지문. 읽지 못하면 빈 문자열(비교 생략)
+        /// 본문을 글로 뽑는다. 변경 추적을 쓴 문서는 한글이 "선택한 파일 형식으로 저장할까요?"를 띄우고 멈추므로 그동안만 자동으로 답하게 한다.
+        /// 글을 뽑기만 하므로 파일은 바뀌지 않는다
+        private static object ExportText(dynamic hwp, string format, string option)
+        {
+            int mode = 0;
+            bool quiet = false;
+            try { mode = Convert.ToInt32(hwp.GetMessageBoxMode()); hwp.SetMessageBoxMode(0x00011011); quiet = true; } catch { }
+            try { return hwp.GetTextFile(format, option); }
+            finally { if (quiet) try { hwp.SetMessageBoxMode(mode == 0 ? 0xFFFFF : mode); } catch { } }
+        }
+
         private static string ComputeTextHash(dynamic hwp)
         {
             try
             {
-                var raw = hwp.GetTextFile("TEXT", "");
+                var raw = ExportText(hwp, "TEXT", "");
                 if (raw == null) return "";
                 string text = Convert.ToString(raw);
                 using (var sha = System.Security.Cryptography.SHA256.Create())
@@ -751,7 +789,7 @@ namespace HwpAiSidebar
             {
                 if (!string.IsNullOrEmpty(docPath) && File.Exists(docPath) && new FileInfo(docPath).Length > FormatHashMaxFileBytes) return "";
                 var sw = Stopwatch.StartNew();
-                var raw = hwp.GetTextFile("HWPML2X", "");
+                var raw = ExportText(hwp, "HWPML2X", "");
                 if (raw == null) return "";
                 string xml = Convert.ToString(raw);
                 // 커서 위치와 문서 요약(저장 시각 등)은 본문이 아니다
@@ -838,7 +876,8 @@ namespace HwpAiSidebar
             return backupPath;
         }
 
-        private static void ConvertHwpToHwpxHidden(string srcHwpPath, string outHwpxPath)
+        /// 창을 띄우지 않은 별도 한글을 켜서 일을 시키고 끈다. 사용자가 연 창은 건드리지 않는다
+        private static void WithHiddenHangul(Action<object> work)
         {
             Type t = Type.GetTypeFromProgID("HWPFrame.HwpObject");
             if (t == null) throw new InvalidOperationException("HWPFrame.HwpObject\uAC00 \uB4F1\uB85D\uB418\uC5B4 \uC788\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");
@@ -848,24 +887,153 @@ namespace HwpAiSidebar
                 TryRegisterSecurityModule(bg);
                 try { bg.XHwpWindows.Item(0).Visible = false; } catch { }
                 try { bg.SetMessageBoxMode(0x00011011); } catch { }
-                bool opened = Convert.ToBoolean(bg.Open(srcHwpPath, "HWP", "forceopen:true;versionwarning:false"));
-                if (!opened) throw new InvalidOperationException("\uBC31\uADF8\uB77C\uC6B4\uB4DC \uD55C\uAE00\uC774 .hwp \uBB38\uC11C\uB97C \uC5F4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
-                bool saved = Convert.ToBoolean(bg.SaveAs(outHwpxPath, "HWPX", ""));
-                if (!saved || !File.Exists(outHwpxPath))
-                    throw new InvalidOperationException("\uBC31\uADF8\uB77C\uC6B4\uB4DC \uD55C\uAE00\uC5D0\uC11C HWPX \uBCC0\uD658 \uC800\uC7A5\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.");
+                work((object)bg);
             }
             finally
             {
+                long own = OwnHwnd(bg);
+                var running = EnumerateRunningHangul();
+                foreach (var item in running) if (own != 0 && OwnHwnd(item.Hwp) == own) hiddenMonikers.Add(item.Moniker);
+                ReleaseRotList(running);
                 try { bg.Clear(1); } catch { }
                 try { bg.Quit(); } catch { }
                 ReleaseCom(bg);
             }
         }
 
+        private static void HiddenOpen(dynamic bg, string path)
+        {
+            if (!Convert.ToBoolean(bg.Open(path, "HWP", "forceopen:true;versionwarning:false")))
+                throw new InvalidOperationException("\uBC31\uADF8\uB77C\uC6B4\uB4DC \uD55C\uAE00\uC774 .hwp \uBB38\uC11C\uB97C \uC5F4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
+        }
+
+        private static void HiddenSaveAs(dynamic bg, string path, string format)
+        {
+            if (!Convert.ToBoolean(bg.SaveAs(path, format, "")) || !File.Exists(path))
+                throw new InvalidOperationException("\uBC31\uADF8\uB77C\uC6B4\uB4DC \uD55C\uAE00\uC5D0\uC11C " + format + " \uC800\uC7A5\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.");
+        }
+
+        private static void ConvertHwpToHwpxHidden(string srcHwpPath, string outHwpxPath)
+        {
+            WithHiddenHangul(bg =>
+            {
+                HiddenOpen(bg, srcHwpPath);
+                HiddenSaveAs(bg, outHwpxPath, "HWPX");
+            });
+        }
+
         private static Dictionary<string, object> CmdConvert(Dictionary<string, string> opts)
         {
             ConvertHwpToHwpxHidden(Path.GetFullPath(Opt(opts, "path")), Path.GetFullPath(Opt(opts, "out")));
             return new Dictionary<string, object> { { "ok", true } };
+        }
+
+        /// HWP 사본(in)의 글을 고쳐 HWP(out)로 저장하고, 저장한 파일을 다시 열어 확인용 HWPX(check)도 만든다. 하나라도 못 고치면 저장하지 않는다
+        private static Dictionary<string, object> CmdPatchFile(Dictionary<string, string> opts)
+        {
+            string outPath = Path.GetFullPath(Opt(opts, "out"));
+            var list = NewJson().Deserialize<object[]>(opts["patches"]);
+            bool missed = false;
+            WithHiddenHangul(obj =>
+            {
+                dynamic bg = obj;
+                HiddenOpen(bg, Path.GetFullPath(Opt(opts, "in")));
+                EnsureEditable(bg);
+                Dictionary<string, List<int[]>> index = null;
+                foreach (object raw in list)
+                {
+                    var entry = raw as Dictionary<string, object>;
+                    string find = GetObjStr(entry, "find"), replace = GetObjStr(entry, "replace");
+                    if (find.Length == 0 || !SelectEntry(bg, entry, find, replace, opts, ref index)) { missed = true; return; }
+                    ReplaceSelectedText(bg, find, replace);
+                }
+                HiddenSaveAs(bg, outPath, "HWP");
+                bg.Clear(1);
+                HiddenOpen(bg, outPath);
+                HiddenSaveAs(bg, Path.GetFullPath(Opt(opts, "check")), "HWPX");
+            });
+            return new Dictionary<string, object> { { "ok", true }, { "found", !missed } };
+        }
+
+        /// 이 파일이 열려 있는 한글 창을 찾아 그 탭을 앞에 둔다. 열려 있지 않으면 found=false
+        private static Dictionary<string, object> CmdFocusFile(Dictionary<string, string> opts)
+        {
+            string path = Opt(opts, "path");
+            var items = EnumerateRunningHangul();
+            try
+            {
+                foreach (var item in items)
+                {
+                    object docs = null;
+                    try
+                    {
+                        docs = item.Hwp.XHwpDocuments;
+                        int count = Convert.ToInt32(((dynamic)docs).Count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            object doc = null;
+                            try
+                            {
+                                doc = ((dynamic)docs).Item(i);
+                                if (!SamePath(SafeStr(() => ((dynamic)doc).FullName), path)) continue;
+                                if (!SamePath(Convert.ToString(DescribeInstance(item)["docPath"]), path)) ((dynamic)doc).SetActive_XHwpDocument();
+                                var info = DescribeInstance(item);
+                                if (SamePath(Convert.ToString(info["docPath"]), path))
+                                    return new Dictionary<string, object> { { "ok", true }, { "found", true }, { "instance", info } };
+                            }
+                            catch { }
+                            finally { ReleaseCom(doc); }
+                        }
+                    }
+                    catch { }
+                    finally { ReleaseCom(docs); }
+                }
+                return new Dictionary<string, object> { { "ok", true }, { "found", false } };
+            }
+            finally { ReleaseRotList(items); }
+        }
+
+        /// 문단 자리로 정한 글을 한글 창에서 선택해 보여 준다. 글은 바꾸지 않는다
+        private static Dictionary<string, object> CmdSelectText(Dictionary<string, string> opts)
+        {
+            var entry = NewJson().Deserialize<Dictionary<string, object>>(opts["entry"]);
+            string find = GetObjStr(entry, "find");
+            List<RotHwp> items = null;
+            try
+            {
+                var item = SelectInstance(opts, out items);
+                dynamic hwp = item.Hwp;
+                VerifyDocumentIdentity(opts, DescribeInstance(item));
+                int oL, oP, oPos;
+                GetCaretPos(hwp, out oL, out oP, out oPos);
+                IntPtr top = new IntPtr(SafeHwnd(hwp));
+                var frozen = FreezeChildRedraw(top);
+                bool found = false;
+                int sL = 0, sP = 0, sPos = 0, eL = 0, eP = 0, ePos = 0, mode = 0;
+                try
+                {
+                    Dictionary<string, List<int[]>> index = null;
+                    found = SelectEntry(hwp, entry, find, "", opts, ref index)
+                        && TryGetSelectionRange(hwp, out sL, out sP, out sPos, out eL, out eP, out ePos, out mode);
+                }
+                finally
+                {
+                    if (frozen != null)
+                        foreach (IntPtr child in frozen) { try { SendMessage(child, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero); } catch { } }
+                    // 화면 잠금을 푼 뒤 한 번 더 선택해야 그 자리로 화면이 옮겨진다
+                    if (found) SelectRange(hwp, sL, sP, sPos, ePos);
+                    else
+                    {
+                        try { hwp.Run("Cancel"); } catch { }
+                        GoTo(hwp, oL, oP, oPos);
+                    }
+                    try { RedrawWindow(top, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW); } catch { }
+                }
+                if (IsIconic(top)) ShowWindow(top, SW_RESTORE);
+                SetForegroundWindow(top);
+                return new Dictionary<string, object> { { "ok", true }, { "found", found } };
+            }
+            finally { ReleaseRotList(items); }
         }
 
         private static void SaveBlockAsHwpx(dynamic hwp, string outHwpxPath)
@@ -1341,7 +1509,7 @@ namespace HwpAiSidebar
                 hwp.Run("Cancel");
                 hwp.SetPos(list, para, 0);
                 hwp.Run("MoveSelParaEnd");
-                var raw = hwp.GetTextFile("TEXT", "saveblock");
+                var raw = ExportText(hwp, "TEXT", "saveblock");
                 return raw == null ? "" : DecodeEntities(Convert.ToString(raw));
             }
             catch
@@ -1911,7 +2079,7 @@ namespace HwpAiSidebar
         {
             try
             {
-                var raw = hwp.GetTextFile("TEXT", "saveblock");
+                var raw = ExportText(hwp, "TEXT", "saveblock");
                 string text = raw == null ? "" : Convert.ToString(raw);
                 text = (text ?? "").Replace("\r\n", "\n").Replace("\r", "\n");
                 if (text.EndsWith("\n")) text = text.TrimEnd('\n');
@@ -2356,6 +2524,13 @@ namespace HwpAiSidebar
             act.Execute("InsertText", pset.HSet);
         }
 
+        /// 고칠 글을 선택한다. 문단의 자리로 먼저 가고, 자리를 정하지 못한 것만 한글의 찾기로 찾는다.
+        /// 찾기는 고정폭 빈칸이 든 글을 못 찾고, 메모를 거친 뒤에는 헛돈다
+        private static bool SelectEntry(dynamic hwp, Dictionary<string, object> entry, string find, string replace, Dictionary<string, string> opts, ref Dictionary<string, List<int[]>> index)
+        {
+            return SelectMarkTarget(hwp, entry, find, opts, ref index) || SelectPatchTarget(hwp, entry, find, replace);
+        }
+
         private static Dictionary<string, object> CmdPatchText(Dictionary<string, string> opts)
         {
             string patchesRaw = opts.ContainsKey("patches") ? (opts["patches"] ?? "") : "";
@@ -2383,6 +2558,14 @@ namespace HwpAiSidebar
                 string docPath = Convert.ToString(info["docPath"]);
                 VerifyDocumentIdentity(opts, info);
                 EnsureEditable(hwp);
+                // 고친 뒤 저장까지 할 때는 사용자가 아직 저장하지 않은 수정이 함께 저장되지 않게 한다
+                bool saveAfter = Opt(opts, "save") == "true";
+                if (saveAfter && Convert.ToBoolean(info["isModified"]))
+                    return new Dictionary<string, object>
+                    {
+                        { "ok", false }, { "code", "HWP_MODIFIED" },
+                        { "error", "\uD55C\uAE00\uC5D0 \uC800\uC7A5\uD558\uC9C0 \uC54A\uC740 \uC218\uC815\uC774 \uC788\uC2B5\uB2C8\uB2E4. \uD55C\uAE00\uC5D0\uC11C \uC800\uC7A5\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694." }
+                    };
 
                 bool skipBackup = string.Equals(Opt(opts, "skip-backup"), "true", StringComparison.OrdinalIgnoreCase);
                 string backupPath = string.IsNullOrEmpty(backupDir) ? "" : BackupDocument(hwp, info, backupDir, skipBackup, false);
@@ -2424,6 +2607,7 @@ namespace HwpAiSidebar
 
                 try
                 {
+                    index = IndexEntries(hwp, rawList);
                     foreach (object rawObj in rawList)
                     {
                         var entry = rawObj as Dictionary<string, object>;
@@ -2432,10 +2616,7 @@ namespace HwpAiSidebar
                         string reason = "";
                         if (pFind.Length == 0) reason = "invalid";
                         else if (IsPastDeadline(opts)) reason = "deadline";
-                        // 본문은 문단 번호로, 표 칸은 찾기로 먼저 간다. 찾기가 메모를 거친 뒤 헛돌면 표 칸도 자리로 찾는다
-                        else if (!(GetObjInt(entry, "bodyPara", -1) >= 0 && SelectMarkTarget(hwp, entry, pFind, opts, ref index))
-                            && !SelectPatchTarget(hwp, entry, pFind, pReplace)
-                            && !(GetObjInt(entry, "bodyPara", -1) < 0 && SelectMarkTarget(hwp, entry, pFind, opts, ref index))) reason = "not-found";
+                        else if (!SelectEntry(hwp, entry, pFind, pReplace, opts, ref index)) reason = "not-found";
                         else
                         {
                             int sL, sP, sPos, eL, eP, ePos, selMode;
@@ -2491,9 +2672,16 @@ namespace HwpAiSidebar
                     SetForegroundWindow(topPtr);
                 }
 
+                bool saved = false;
+                if (saveAfter && appliedCount > 0 && failedCount == 0)
+                {
+                    try { saved = Convert.ToBoolean(hwp.Save(true)); } catch { }
+                }
+
                 return new Dictionary<string, object>
                 {
                     { "ok", true },
+                    { "saved", saved },
                     { "mode", "patch-text" },
                     { "backupPath", backupPath },
                     { "appliedPath", docPath },
@@ -2514,41 +2702,62 @@ namespace HwpAiSidebar
             }
         }
 
-        /// 문단 글 -> 그 글을 가진 문단들의 (리스트, 문단 번호). 메모는 뺀다. 문서 순서대로 담는다
-        private static Dictionary<string, List<int[]>> BuildParagraphIndex(dynamic hwp, Dictionary<string, string> opts)
+        /// 찾을 문단 글 -> 그 글을 가진 문단들의 (리스트, 문단 번호). 문서 순서대로 담고 메모는 뺀다.
+        /// 칸마다 커서를 옮겨 읽으면 표가 많은 문서에서 1분이 넘게 걸리므로, 글은 한 번에 훑고 찾는 글일 때만 자리를 묻는다
+        private static void IndexParagraphs(dynamic hwp, IEnumerable<string> wanted, Dictionary<string, List<int[]>> index)
         {
-            var index = new Dictionary<string, List<int[]>>(StringComparer.Ordinal);
+            foreach (string key in wanted) if (key.Length > 0 && !index.ContainsKey(key)) index[key] = new List<int[]>();
+            string all = string.Join("\n", index.Keys);
             var memoLists = new Dictionary<int, bool>();
-            // 지운 표의 번호는 비어 있을 수 있어 연달아 없을 때만 끝으로 본다
-            for (int list = 0, absent = 0; absent < 40 && !IsPastDeadline(opts); list++)
+            var texts = new Dictionary<string, StringBuilder>(StringComparer.Ordinal);
+            var order = new List<int[]>();
+            try { hwp.Run("Cancel"); } catch { }
+            try
             {
-                int l, p, at;
-                try { hwp.Run("Cancel"); } catch { }
-                try { hwp.SetPos(list, 0, 0); } catch { }
-                GetCaretPos(hwp, out l, out p, out at);
-                if (l != list) { absent++; continue; }
-                absent = 0;
-                if (IsMemoList(hwp, list, memoLists))
+                if (!Convert.ToBoolean(hwp.InitScan(7, 0x0077, 0, 0, 0, 0))) return;
+                for (int n = 0; n < 500000; n++)
                 {
-                    try { hwp.Run("CloseEx"); } catch { }
-                    continue;
-                }
-                for (int para = 0; !IsPastDeadline(opts); para++)
-                {
-                    if (para > 0)
+                    string raw = "";
+                    int state = Convert.ToInt32(hwp.GetText(out raw));
+                    if (state <= 1 || state > 100) break;
+                    // 안에 메모나 개체가 든 문단은 글이 여러 조각으로 나뉘어 온다
+                    string piece = CompactForCompare(raw);
+                    if (piece.Length == 0 || all.IndexOf(piece, StringComparison.Ordinal) < 0) continue;
+                    int l, p, at;
+                    hwp.MovePos(201, 0, 0);
+                    GetCaretPos(hwp, out l, out p, out at);
+                    if (IsMemoList(hwp, l, memoLists)) continue;
+                    StringBuilder text;
+                    if (!texts.TryGetValue(l + "/" + p, out text))
                     {
-                        try { hwp.Run("Cancel"); } catch { }
-                        try { hwp.SetPos(list, para, 0); } catch { }
-                        GetCaretPos(hwp, out l, out p, out at);
-                        if (l != list || p != para) break;
+                        texts[l + "/" + p] = text = new StringBuilder();
+                        order.Add(new[] { l, p });
                     }
-                    string text = CompactForCompare(GetParagraphTextAt(hwp, list, para));
-                    if (text.Length == 0) continue;
-                    List<int[]> places;
-                    if (!index.TryGetValue(text, out places)) index[text] = places = new List<int[]>();
-                    places.Add(new[] { list, para });
+                    text.Append(piece);
                 }
             }
+            catch { }
+            finally { try { hwp.ReleaseScan(); } catch { } }
+
+            foreach (string key in new List<string>(index.Keys)) index[key].Clear();
+            foreach (int[] place in order)
+            {
+                List<int[]> places;
+                if (index.TryGetValue(texts[place[0] + "/" + place[1]].ToString(), out places)) places.Add(place);
+            }
+        }
+
+        /// 한꺼번에 처리할 것들의 문단 자리를 한 번에 찾아 둔다. 본문 문단은 번호를 이미 안다
+        private static Dictionary<string, List<int[]>> IndexEntries(dynamic hwp, object[] entries)
+        {
+            var wanted = new List<string>();
+            foreach (object raw in entries)
+            {
+                var entry = raw as Dictionary<string, object>;
+                if (GetObjInt(entry, "bodyPara", -1) < 0 && GetObjStr(entry, "place").Length == 0) wanted.Add(GetObjStr(entry, "paraKey"));
+            }
+            var index = new Dictionary<string, List<int[]>>(StringComparer.Ordinal);
+            if (wanted.Count > 0) IndexParagraphs(hwp, wanted, index);
             return index;
         }
 
@@ -2557,26 +2766,34 @@ namespace HwpAiSidebar
             return to > from && SelectRange(hwp, list, para, from, to) ? DecodeEntities(GetSelectedTextTrimmed(hwp)) : "";
         }
 
-        /// 문단 안 글자 순번(offset)으로 find 를 선택한다. 메모·개체는 글자 없이 자리만 차지하므로 모자란 만큼 뒤로 옮겨 가며 맞춘다
-        private static bool SelectByOffset(dynamic hwp, int list, int para, int offset, int numberLen, string find)
+        // 고정폭 빈칸. 한글은 자리는 한 칸으로 세면서 글로 내보낼 때는 뺀다
+        private const char FixedSpace = '\u2007';
+
+        /// 문단 안 글자 순번(offset)으로 find 를 선택한다. 메모·개체는 글자 없이 자리만 차지하므로 모자란 만큼 뒤로 옮겨 가며 맞춘다.
+        /// hidden = 그 앞에 있는 고정폭 빈칸의 수
+        private static bool SelectByOffset(dynamic hwp, int list, int para, int offset, int hidden, int numberLen, string find)
         {
             int from = offset;
+            string shown = find.Replace(FixedSpace.ToString(), "");
+            if (shown.Length == 0) return false;
             for (int i = 0; i < 40 && offset > 0; i++)
             {
                 string text = RangeText(hwp, list, para, 0, from);
                 if (text.Length == 0) { from++; continue; }
-                int lack = offset - (text.Length - numberLen);
+                int lack = offset - hidden - (text.Length - numberLen);
                 if (lack == 0) break;
                 if (lack < 0) return false;
                 from += lack;
             }
+            // 메모·개체와 고정폭 빈칸이 함께 앞에 있으면 빈칸이 앞쪽 것인지 찾을 글의 것인지 가릴 수 없다
+            if (hidden > 0 && from != offset) return false;
             int to = from + find.Length;
             for (int i = 0; i < 40; i++)
             {
                 string text = RangeText(hwp, list, para, from, to);
                 if (offset == 0 && numberLen > 0 && text.Length > numberLen) text = text.Substring(numberLen);
-                if (MatchesExpectedPatchSelection(text, find, "")) return true;
-                int lack = find.Length - text.Length;
+                if (MatchesExpectedPatchSelection(text, shown, "")) return true;
+                int lack = shown.Length - text.Length;
                 if (text.Length == 0) lack = 1;
                 if (lack <= 0) return false;
                 to += lack;
@@ -2606,11 +2823,14 @@ namespace HwpAiSidebar
                 int placeList, placePara;
                 if (place.Length == 2 && int.TryParse(place[0], out placeList) && int.TryParse(place[1], out placePara)
                     && SelectInParagraph(hwp, entry, find, para, placeList, placePara)) return true;
-                if (index == null) index = BuildParagraphIndex(hwp, opts);
+                // paraKey = 이번에 고치기 전의 문단 글. para 는 같은 문단의 앞선 수정까지 들어간 글이다
+                string key = GetObjStr(entry, "paraKey");
+                if (index == null) index = new Dictionary<string, List<int[]>>(StringComparer.Ordinal);
+                if (key.Length > 0 && !index.ContainsKey(key)) IndexParagraphs(hwp, new[] { key }, index);
                 List<int[]> places;
                 int nth = GetObjInt(entry, "paraNth", 1);
                 // 같은 글이 든 문단의 수가 다르면 몇 번째인지 믿을 수 없다
-                if (!index.TryGetValue(para, out places) || places.Count != GetObjInt(entry, "paraTotal", 1) || nth > places.Count) return false;
+                if (!index.TryGetValue(key, out places) || places.Count != GetObjInt(entry, "paraTotal", 1) || nth > places.Count) return false;
                 list = places[nth - 1][0];
                 number = places[nth - 1][1];
             }
@@ -2624,7 +2844,7 @@ namespace HwpAiSidebar
             if (!compact.EndsWith(para, StringComparison.Ordinal)) return false;
             // 자동 번호가 있는 문단은 글 앞에 번호가 덧붙어 나온다
             int numberLen = compact.Length == para.Length ? 0 : text.Length - GetObjInt(entry, "paraLength", text.Length);
-            return numberLen >= 0 && SelectByOffset(hwp, list, number, GetObjInt(entry, "offset", 0), numberLen, find);
+            return numberLen >= 0 && SelectByOffset(hwp, list, number, GetObjInt(entry, "offset", 0), GetObjInt(entry, "offsetHidden", 0), numberLen, find);
         }
 
         /// 고친 곳에 형광펜을 칠하거나(erase=false) 지운다. 글은 바꾸지 않고, 위치를 정확히 확인한 곳만 손댄다
@@ -2662,7 +2882,7 @@ namespace HwpAiSidebar
                 var fallback = new System.Diagnostics.Stopwatch();
                 try
                 {
-                    Dictionary<string, List<int[]>> index = null;
+                    Dictionary<string, List<int[]>> index = IndexEntries(hwp, rawList);
                     foreach (object rawObj in rawList)
                     {
                         var entry = rawObj as Dictionary<string, object>;
@@ -2801,7 +3021,7 @@ namespace HwpAiSidebar
                 {
                     try
                     {
-                        var raw = hwp.GetTextFile("TEXT", "saveblock");
+                        var raw = ExportText(hwp, "TEXT", "saveblock");
                         text = raw == null ? "" : Convert.ToString(raw);
                     }
                     catch

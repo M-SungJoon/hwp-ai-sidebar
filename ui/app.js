@@ -5964,6 +5964,9 @@ const multiView = createMultiView({
   api,
   showAlert,
   showInlineConfirm,
+  dismissConfirm() {
+    if (pendingConfirm?.targetElId === 'multiConfirm') hideAllInlineConfirms();
+  },
   escapeHtml,
   fmtSize,
   fmtElapsed,

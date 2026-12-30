@@ -136,7 +136,7 @@ export function readBytes(full) {
   }
 }
 
-const isHwpBinary = (b) => b.length > 8 && b.readUInt32BE(0) === 0xd0cf11e0;
+export const isHwpBinary = (b) => b.length > 8 && b.readUInt32BE(0) === 0xd0cf11e0;
 
 /** 한글로 열기 전에 암호·DRM 을 걸러낸다. 열면 보이지 않는 창에서 암호를 기다리며 멈춘다 */
 export function assertOpenableHwp(bytes) {
@@ -145,14 +145,19 @@ export function assertOpenableHwp(bytes) {
   const flags = bytes.readUInt32LE(at + 36);
   if (flags & 0b10) throw fault(422, '암호가 걸린 한글 문서입니다. 암호를 풀어 저장한 뒤 다시 연결해 주세요.', 'UNREADABLE');
   if (flags & 0b10000) throw fault(422, '문서보안(DRM)이 적용된 한글 문서입니다.', 'UNREADABLE');
+  return { locked: Boolean(flags & 0b100) }; // 배포용 문서는 읽을 수만 있다
 }
 
-/** → { units, fixable }. convertHwp = async (HWP 내용) => HWPX 내용 */
+/**
+ * → { units, paras, fixable, locked }. paras = 한글 문서의 모든 문단, locked = 고칠 수 없는 배포용 문서
+ * @param convertHwp async (HWP 내용) => HWPX 내용
+ */
 export async function readUnits(bytes, name, convertHwp) {
   const ext = path.extname(name).toLowerCase();
-  const convert = (ext === '.hwp' || ext === '.hwpx') && isHwpBinary(bytes);
-  if (convert) {
-    assertOpenableHwp(bytes);
+  const hangul = ext === '.hwp' || ext === '.hwpx';
+  let locked = false;
+  if (hangul && isHwpBinary(bytes)) {
+    ({ locked } = assertOpenableHwp(bytes));
     try {
       bytes = await convertHwp(bytes);
     } catch (err) {
@@ -160,7 +165,7 @@ export async function readUnits(bytes, name, convertHwp) {
     }
   }
   const out = await runWorker({ kind: 'read', bytes, name, ext });
-  return convert ? { ...out, fixable: false } : out;
+  return { ...out, fixable: hangul && !locked, locked };
 }
 
 /** 문단 하나의 글을 바꾼다. target = { ref, paraText, start, before } → { bytes, ref, paraText, start } */

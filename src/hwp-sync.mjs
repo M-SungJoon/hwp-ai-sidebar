@@ -117,7 +117,9 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
     cur.pending = null;
     const notes = [];
     if (rest) notes.push(rest.why);
-    if (missed.length) notes.push(`한글에서 위치를 정확히 확인하지 못해 ${missed.length}곳을 바꾸지 않았습니다.`);
+    const late = items.filter((_, i) => res.results?.[i]?.reason === 'deadline').length;
+    if (missed.length > late) notes.push(`한글에서 위치를 정확히 확인하지 못해 ${missed.length - late}곳을 바꾸지 않았습니다.`);
+    if (late) notes.push(`시간이 모자라 ${late}곳은 아직 넣지 못했습니다. [한글에 다시 적용]을 누르면 이어서 넣습니다.`);
     if (notes.length) setPending(cur, notes.join(' '), [...cur.ops.map((op) => op.pid), ...(rest?.pids || [])]);
     return { ...res, appliedCount: done.length, failedCount: missed.length };
   }
@@ -347,6 +349,8 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
   return {
     exclusive,
     begin,
+    /** 지금 한글에 들어 있는 본문. 아직 넣지 못한 수정은 들어 있지 않다. 불러온 문서가 아니면 null */
+    mirrorOf: (docId) => (st && st.docId === docId && !st.inFlight && !st.unverified ? st.mirror : null),
     unsent,
     push: (args) => exclusive(() => push(args)),
     clearMarks: (args) => exclusive(() => clearMarks(args)),

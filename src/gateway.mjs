@@ -12,10 +12,10 @@ import {
   patchTextInHwp,
   markInHwp,
   locateTextInHwp,
+  selectInHwp,
   getHwpSelection,
   getHwpDocState,
   openFileInHwp,
-  convertHwpFile,
   registerSecurityModule,
   stopHwpBridge,
 } from './hwp-bridge.mjs';
@@ -28,6 +28,7 @@ import { readDockState, writeDockState, readExceptions, writeExceptions, readAiS
 import { buildFocusScopePromptBlock, formatExceptionsPromptBlock } from './review-prompt.mjs';
 import { cleanSelText, cpLen, matchSelectionToTarget, buildLocatePlanFromParagraphs } from './locate-plan.mjs';
 import { askAi } from './ai-oneshot.mjs';
+import { createMultiHangul, locateEntry } from './multi-hangul.mjs';
 import { createMultiReview } from './multi-review.mjs';
 import { ATTACH_EXT_SET, pickLocalPath, buildFolderTree, collectFilesRecursive, formatNestedAttachmentName } from './attachments.mjs';
 import {
@@ -1415,6 +1416,15 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       return res.status(409).json({ ok: false, error: '직접 연 문서는 한글에서 위치를 볼 수 없습니다. 같은 문서를 한글에서 연 뒤 [문서 불러오기]로 연결해 주세요.' });
     }
 
+    // 한글에 실제로 들어 있는 글로 먼저 찾는다. 엔진 문서에는 한글에 아직 넣지 못한 수정도 있어 비슷한 다른 곳으로 가게 된다
+    const mirror = cleanRef && hwpSync.mirrorOf(docId);
+    const entry = mirror && locateEntry(mirror, cleanRef, [primary, fallback]);
+    if (entry) {
+      const { ref: _ref, index: _index, pos: _pos, ops: _ops, ...sent } = entry;
+      const picked = await selectInHwp({ entry: sent, target: hwpTarget(index) });
+      if (picked.found) return res.json(picked);
+    }
+
     let paragraphs = null;
     if (docId && cleanRef) {
       try {
@@ -1631,30 +1641,8 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     backupDir: BACKUP_DIR,
     askAi: askMultiAi,
     companyOf: (provider) => getProviderMeta(provider).company,
-    async convertHwp(bytes) {
-      const base = path.join(SNAPSHOT_DIR, `multi_${crypto.randomUUID()}`);
-      const [inPath, outPath] = [`${base}.hwp`, `${base}.hwpx`];
-      const clean = () => { for (const p of [inPath, outPath]) fs.rm(p, { force: true }, () => {}); };
-      try {
-        await fs.promises.writeFile(inPath, bytes);
-        await convertHwpFile({ inPath, outPath });
-        return await fs.promises.readFile(outPath);
-      } catch (err) {
-        err.late?.then(clean, clean); // 시간이 지나 뒤늦게 끝나면 그때 생긴 파일도 지운다
-        throw err;
-      } finally {
-        clean();
-      }
-    },
+    hangul: createMultiHangul({ snapshotDir: SNAPSHOT_DIR }),
     exceptions: () => formatExceptionsPromptBlock(readExceptions()),
-    async openInHangul() {
-      const { instances = [], processWindows = [] } = await getHwpStatus();
-      const known = new Set(instances.filter((i) => i.docPath).map((i) => Number(i.hwnd)));
-      return {
-        paths: instances.flatMap((i) => [i.docPath, ...(i.openPaths || [])]),
-        titles: processWindows.filter((w) => !known.has(Number(w.hwnd))).map((w) => String(w.title || '')),
-      };
-    },
   });
   app.get('/api/sidebar/multi', (req, res) => res.json({ ok: true, multi: multi.view() }));
   app.post('/api/sidebar/multi/scan', wrap(async (req, res) => res.json({ ok: true, folder: await multi.scan(req.body?.path) })));
@@ -1680,6 +1668,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     res.json({ ok: true, backupPath, multi: view });
   }));
   app.post('/api/sidebar/multi/undo', wrap(async (req, res) => res.json({ ok: true, multi: (await multi.undo(req.body || {})).view })));
+  app.post('/api/sidebar/multi/locate', wrap(async (req, res) => res.json({ ok: true, ...await multi.locate(req.body || {}) })));
 
   const server = http.createServer(app);
   await new Promise((resolve, reject) => {

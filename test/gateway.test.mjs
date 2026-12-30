@@ -366,7 +366,8 @@ test('다중파일 모드: 폴더에서 고른 파일을 동의받아 대조하�
   assert.deepEqual([asked.status, asked.code, asked.files.map((f) => f.name)], [409, 'AI_TRANSFER_NOTICE', ['a.txt', 'b.txt']]);
   assert.match(asked.error, /OpenAI/);
   assert.equal(multiSent.length, 0);
-  assert.equal((await side('/multi/review', { provider: 'codex', acknowledge: ['a.txt', 'b.txt'] })).status, 200);
+  assert.deepEqual(asked.targets, ['a.txt', 'b.txt']);
+  assert.equal((await side('/multi/review', { provider: 'codex', acknowledge: asked.confirmationId })).status, 200);
   let multi;
   for (let i = 0; i < 50; i++) {
     ({ multi } = await side('/multi'));

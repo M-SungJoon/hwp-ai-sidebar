@@ -14,6 +14,41 @@ const isHeading = (text) => text.trim().length <= HEADING_LEN && HEADING_RE.test
 /** 줄바꿈·탭을 같은 길이의 빈칸으로 바꾼다. 문단 안 자리가 그대로 유지된다 */
 export const oneLine = (s) => String(s || '').replace(/[\u0000-\u001f\u2028\u2029]/g, ' ');
 
+/** 엔진으로 읽은 문서의 모든 문단 [{ ref, text }] */
+export const parasOf = (doc) => doc.paragraphs({ view: 'final', nested: true }).map((p) => ({ ref: p.ref, text: p.text }));
+
+/**
+ * 검토 때 정한 자리를 지금 문단들에서 다시 찾는다. 검토 뒤 다른 곳을 고쳤어도 그 글이 한 곳뿐이면 찾아낸다.
+ * 검토 때와 같은 꼴(탭·줄바꿈은 같은 길이의 빈칸)로 견준다. → { index, start }
+ */
+export function relocate(paras, { ref, paraText, start, before }) {
+  const texts = paras.map((p) => oneLine(p.text));
+  const here = paras.findIndex((p) => p.ref === ref);
+  if (here >= 0) {
+    if (texts[here] === paraText && paraText.startsWith(before, start)) return { index: here, start };
+    if (texts[here] !== paraText && texts[here].split(before).length === 2) return { index: here, start: texts[here].indexOf(before) };
+  }
+  const index = texts.indexOf(paraText);
+  if (index >= 0 && texts.indexOf(paraText, index + 1) < 0 && paraText.startsWith(before, start)) return { index, start };
+  throw Object.assign(new Error('파일이 검토한 뒤에 바뀌어 고칠 곳을 찾지 못했습니다. 다시 검토해 주세요.'), { status: 409, code: 'MOVED' });
+}
+
+/** 한 문단의 글을 after 로 바꾼 결과. 달라진 글자만 바꿔 앞뒤의 탭과 글자 모양을 지킨다. → { index, start, next } */
+export function planEdit(paras, target, after) {
+  const { index, start } = relocate(paras, target);
+  const { before } = target;
+  const raw = paras[index].text;
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < Math.min(before.length, after.length) - head && before.at(-1 - tail) === after.at(-1 - tail)) tail++;
+  return { index, start, next: raw.slice(0, start + head) + after.slice(head, after.length - tail) + raw.slice(start + before.length - tail) };
+}
+
+/** now 가 paras 에서 index 문단만 next 로 바뀐 것인지 */
+export const onlyChanged = (paras, now, index, next) => now.length === paras.length
+  && now.every((p, i) => p.text === (i === index ? next : paras[i].text));
+
 function numbered(units) {
   let heading = '';
   return units.filter((u) => u.text.trim()).map((u, i) => {
@@ -312,6 +347,24 @@ export function verifyFindings(raw, files) {
   return { findings, dropped };
 }
 
+/** 근거의 문제 되는 글이 지금 어느 문단의 어디인지. 여러 칸에 걸치면 첫 칸. 없으면 null → { index, start, length } */
+export function evidenceSpot({ units, paras }, e) {
+  if (e.applied) {
+    try {
+      return { ...relocate(paras, { ...e.applied, before: e.applied.text }), length: e.applied.text.length };
+    } catch { return null; }
+  }
+  const hit = locateQuote(units, e.line, e.quote);
+  if (!hit) return null;
+  const from = hit.start + e.valueStart;
+  const to = from + e.value.length;
+  const seg = hit.unit.segs.find((s) => s.start < to && from < s.end);
+  const index = seg ? paras.findIndex((p) => p.ref === seg.ref) : -1;
+  if (index < 0) return null;
+  const start = Math.max(from, seg.start);
+  return { index, start: start - seg.start, length: Math.min(to, seg.end) - start };
+}
+
 /** 이 근거를 어떻게 고칠 수 있는지. 이미 고친 쪽의 예전 값은 권하지 않는다 */
 export function fixSuggestions(finding, index, nameOf = (id) => id) {
   const own = finding.evidence[index];
@@ -319,16 +372,16 @@ export function fixSuggestions(finding, index, nameOf = (id) => id) {
   const { text, valueStart, valueEnd } = own.edit;
   const put = (value) => text.slice(0, valueStart) + value + text.slice(valueEnd);
   const out = [];
-  const add = (label, value) => {
+  const add = (label, value, sourceIndex = null) => {
     const next = put(value);
-    if (next !== text && !out.some((s) => s.text === next)) out.push({ label, text: next });
+    if (next !== text && !out.some((s) => s.text === next)) out.push({ label, text: next, sourceIndex, value });
   };
   // 한 파일 안 오류의 근거들은 서로 바꿔 넣을 값이 아니다
   if (finding.kind === 'error') {
     if (index === 0 && finding.correction) add('AI 제안', finding.correction);
   } else {
     finding.evidence.forEach((e, i) => {
-      if (i !== index && !e.applied) add(e.fileId === own.fileId ? `${e.label} 내용으로` : `${nameOf(e.fileId)} 내용으로`, e.value);
+      if (i !== index && !e.applied) add(e.fileId === own.fileId ? `${e.label} 내용으로` : `${nameOf(e.fileId)} 내용으로`, e.value, i);
     });
   }
   return out;

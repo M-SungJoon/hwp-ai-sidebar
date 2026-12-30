@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planHwpPatches, resolvePositions } from '../src/hwp-patch-plan.mjs';
+import { locateEntry } from '../src/multi-hangul.mjs';
+import { paragraphPlaces, planHwpPatches, resolvePositions } from '../src/hwp-patch-plan.mjs';
 import { createHwpSync } from '../src/hwp-sync.mjs';
 import { widenToWords } from '../src/highlights.mjs';
 import { buildLocatePlanFromParagraphs } from '../src/locate-plan.mjs';
@@ -410,4 +411,41 @@ test('공백만 바뀌면 양옆 어절을 칠한다', () => {
   assert.equal(at('이 띄어 쓰기 는', 4, 5), '띄어 쓰기');
   assert.equal(at('이 띄어쓰기 는', 4, 4), '띄어쓰기');
   assert.equal(at('가 다', 2, 2), '가 다');
+});
+
+test('고정폭 빈칸은 자리로만 세고 글자 수에서 뺀다', () => {
+  const place = paragraphPlaces(paras('3개월', '∙\u2007현장 조사시', '3개월'));
+  const at = place(1, 5);
+  assert.deepEqual([at.para, at.offset, at.offsetHidden, at.paraLength], ['∙현장조사시', 5, 1, 7]);
+  assert.deepEqual([place(2, 0).paraNth, place(2, 0).paraTotal], [2, 2]);
+  // 같은 문단의 앞선 수정이 들어가도 자리를 찾는 글(paraKey)은 고치기 전 것이다
+  const moved = place(1, 0, '∙\u2007현장 조사 때');
+  assert.deepEqual([moved.paraKey, moved.para], ['∙현장조사시', '∙현장조사때']);
+});
+
+test('시간이 모자라 시도하지 못한 곳은 찾지 못한 곳과 따로 알리고, 다시 적용하면 이어서 넣는다', async () => {
+  const h = setup(['가 나', '다 라', '마 바']);
+  await h.begin();
+  h.reject = (p) => p.find !== '마';
+  h.after = (res) => { res.results.at(-1).reason = 'deadline'; };
+  await h.push([h.edit(0, '가', 'A', 1), h.edit(1, '다', 'B', 2), h.edit(2, '마', 'C', 3)]);
+  assert.match(h.sync.pending.message, /확인하지 못해 1곳/);
+  assert.match(h.sync.pending.message, /시간이 모자라 1곳/);
+  h.reject = () => false;
+  h.after = null;
+  await h.push([]);
+  assert.equal(h.sync.pending, null);
+  h.same();
+});
+
+test('한글에 아직 넣지 못한 수정은 위치 보기에서 고치기 전 글로 찾는다', async () => {
+  const h = setup(['가 나', '사과 하나', '사과 둘']);
+  await h.begin();
+  h.reject = () => true;
+  await assert.rejects(h.push([h.edit(2, '사과', '사과나무', 1)]));
+  const mirror = h.sync.mirrorOf('d');
+  const entry = locateEntry(mirror, 's0/p2', ['사과나무', '사과']);
+  assert.deepEqual([entry.ref, entry.find, entry.paraKey], ['s0/p2', '사과', '사과둘']);
+  assert.equal(locateEntry(mirror, 's0/p2', ['없는 글', '']), null);
+  assert.equal(h.sync.mirrorOf('다른 문서'), null);
 });

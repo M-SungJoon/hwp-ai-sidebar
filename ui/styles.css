@@ -2968,9 +2968,128 @@ textarea#instructionInput::placeholder {
   margin-bottom: 0;
 }
 
+.app[data-mode="multi"] .single-help,
+.app:not([data-mode="multi"]) .multi-help,
+#multiMain [hidden],
+#multiMain .multi-run-row:has(+ #multiConfirm:not(.hidden)) {
+  display: none;
+}
+
+/* 다중파일 목록의 마지막 카드까지 알림 위에서 읽고 조작할 수 있게 한다. */
+.app[data-mode="multi"] #alertBox {
+  position: static;
+  margin: 4px 10px 8px;
+  max-height: 28vh;
+  overflow-y: auto;
+  box-shadow: none;
+}
+
+#multiConfirm dd {
+  white-space: pre-line;
+}
+
+#multiConfirm .inline-confirm-details > div {
+  grid-template-columns: 7em minmax(0, 1fr);
+}
+
+#multiMain .multi-notes.is-limited {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn-ink);
+}
+
+#multiMain .multi-summary {
+  flex-wrap: wrap;
+}
+
+#multiResultTitle .badge {
+  vertical-align: middle;
+}
+
+#multiFullDiff {
+  margin-bottom: 8px;
+  font-size: 0.75rem;
+}
+
+#multiFullDiff summary {
+  color: var(--primary-ink-strong);
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+#multiDiscard {
+  color: var(--danger-ink);
+}
+
 /* 화면 밖 글자(.sr-only)가 이 안에 머물게 한다. 없으면 창 전체가 밀려 머리글이 가려진다 */
 #multiMain {
   position: relative;
+  padding-bottom: 12px;
+}
+
+#multiMain:has(.multi-navigation) {
+  scroll-padding-top: 48px;
+}
+
+.multi-navigation {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.multi-target, #multiNormalization:not(:empty) {
+  flex-basis: 100%;
+  padding: 5px 8px;
+  margin: 5px 0;
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.multi-current {
+  margin: 4px 0 6px;
+  color: var(--primary-ink-strong);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.multi-notes summary {
+  cursor: pointer;
+  min-height: 24px;
+  font-weight: 700;
+}
+
+#multiMain .multi-notes details ul {
+  padding: 4px 0;
+}
+
+#multiMain .multi-notes .link-btn {
+  height: auto;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+#multiMain .multi-file:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  background: var(--primary-soft);
+}
+
+#multiDiffBody {
+  max-height: 32vh;
+  overflow: auto;
+}
+
+.multi-card .proposal-head {
+  flex-wrap: wrap;
 }
 
 #multiMain :is(h2, h3) {
@@ -2983,6 +3102,84 @@ textarea#instructionInput::placeholder {
 
 #multiMain h3 {
   margin-bottom: 4px;
+  font-size: 0.875rem;
+}
+
+#multiMain #multiResultTitle {
+  font-size: 0.9375rem;
+}
+
+#multiMain > * {
+  flex-shrink: 0;
+}
+
+#multiMain .multi-file-pick .multi-file-name,
+#multiMain .multi-pick .multi-file-name,
+#multiMain [data-suggest] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+}
+
+.multi-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.multi-values strong {
+  display: block;
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.multi-change:not(:empty) {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 4px 0 6px;
+  color: var(--primary-ink-strong);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.multi-edit, .multi-notes, .multi-previous {
+  overflow-wrap: anywhere;
+}
+
+#multiEditError:not(:empty) {
+  margin: 4px 0;
+  font-size: 0.75rem;
+}
+
+#multiMain .multi-previous {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn-ink);
+}
+
+.multi-previous .multi-root {
+  color: inherit;
+  font-weight: 600;
+  margin: 0;
+}
+
+.multi-card {
+  scroll-margin-top: 8px;
+}
+
+@media (max-width: 319px) {
+  .multi-values { grid-template-columns: minmax(0, 1fr); }
+  .multi-select-row, .multi-summary, .multi-run-row, .multi-filter { flex-wrap: wrap; }
 }
 
 #multiMain p.hint {
@@ -3049,6 +3246,30 @@ textarea#instructionInput::placeholder {
   padding: 3px 0;
   border-bottom: 1px solid var(--border);
   font-size: 0.75rem;
+}
+
+.multi-select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.multi-all {
+  margin: 6px 0;
+}
+
+.multi-file-pick {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 24px;
+}
+
+label.multi-file-pick {
+  cursor: pointer;
 }
 
 .multi-ext {

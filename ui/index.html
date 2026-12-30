@@ -66,7 +66,7 @@
           </button>
         </div>
         <div class="drawer-body help-body">
-          <div class="help-item">
+          <div class="help-item single-help">
             <div class="setting-title">한글 반영 방식 차이</div>
             <p class="help-text"><strong>본문 교체</strong>는 현재 한글 창을 유지한 채 본문을 바꾸며 한글에서 <code>Ctrl+Z</code>로 바로 되돌릴 수 있습니다. <strong>파일 다시 열기</strong>는 쪽·여백·서식을 100% 보존하며, <code>.hwp</code> 원본은 건드리지 않고 옆에 <code>_AI반영_*.hwpx</code>로 새로 저장해 엽니다.</p>
           </div>
@@ -76,19 +76,26 @@
           </div>
           <div class="help-item">
             <div class="setting-title">다중파일 모드</div>
-            <p class="help-text">폴더에서 파일을 골라 연결하면 사업명·수치·날짜·용어가 서로 다른 곳과 각 파일 안의 오류를 찾습니다. 저장된 파일을 읽으므로 한글에서 고치는 중이면 먼저 저장해 주세요. HWP 파일은 설치된 한글로 변환해 읽으므로 조금 더 걸립니다. HWPX 파일은 결과에서 바로 고칠 수 있고, 한글에 열려 있으면 닫은 뒤 반영합니다.</p>
+            <p class="help-text">폴더에서 파일을 골라 연결하면 사업명·수치·날짜·용어가 서로 다른 곳과 각 파일 안의 오류를 찾습니다. 저장된 파일을 읽으므로 한글에서 고치는 중이면 먼저 저장해 주세요. HWP 파일은 설치된 한글로 읽고 고치므로 조금 더 걸립니다. 한글 파일(HWPX·HWP)은 결과에서 바로 고치거나 한글에서 위치를 볼 수 있습니다.</p>
           </div>
           <div class="help-item">
             <div class="setting-title">한글 연결이 안 되거나 보안 팝업이 뜰 때</div>
             <p class="help-text">한글과 사이드바가 같은 권한(둘 다 일반 또는 둘 다 관리자)으로 실행되어야 연결됩니다. 파일 접근 승인창을 끄려면 우측 상단 설정에서 한컴 보안 모듈 DLL 경로를 한 번 등록하세요.</p>
           </div>
-          <div class="help-item">
+          <div class="help-item single-help">
             <div class="setting-title">단축키</div>
             <p class="help-text"><code>/</code> 제안 검색 · <code>J</code>/<code>K</code> 카드 이동 · <code>X</code> 체크 선택 · <code>Enter</code> 한글 위치 보기 · <code>Ctrl+Enter</code> 검토 요청/수정 저장 · <code>Esc</code> 닫기</p>
             <label class="checkbox-inline">
               <input type="checkbox" id="singleKeysCheck" checked />
               <span>한 글자 단축키(<code>/</code> <code>J</code> <code>K</code> <code>X</code>) 사용</span>
             </label>
+          </div>
+          <div class="help-item multi-help">
+            <div class="setting-title">다중파일 단축키</div>
+            <p class="help-text"><code>Ctrl+Enter</code>를 ‘특히 볼 것’에서 누르면 파일 대조를 요청합니다. ‘고칠 문구’에서는 원본을 백업한 뒤 파일에 바로 반영합니다.</p>
+            <p class="help-text"><code>Esc</code>는 열린 창을 닫습니다. ‘닫기’와 마찬가지로 수정안은 현재 검토에서만 유지됩니다. 버리려면 ‘수정안 삭제’를 누르세요.</p>
+            <p class="help-text">문구의 줄바꿈과 탭은 공백으로 바뀝니다. ‘전체 변경 전후 보기’에서 반영될 문구를 확인하세요.</p>
+            <p class="help-text">재검토가 끝나 새 결과가 나오면 완료 표시와 수정안, 되돌리기 기록이 초기화됩니다. 취소하거나 실패하면 이전 결과가 유지됩니다.</p>
           </div>
         </div>
       </section>
@@ -654,13 +661,14 @@
 
     <!-- 다중파일 모드 (ui/multi.js) -->
     <main class="main" id="multiMain" aria-label="다중파일 검토">
-      <section class="card" aria-labelledby="multiFilesTitle">
+      <button type="button" class="btn btn-sm btn-secondary hidden" id="multiSetupToggle" aria-controls="multiFilesCard multiReviewCard" aria-expanded="true"></button>
+      <section class="card" id="multiFilesCard" aria-labelledby="multiFilesTitle">
         <div class="multi-summary">
           <h2 id="multiFilesTitle">대조할 파일</h2>
           <span class="hint" id="multiFileCount" role="status"></span>
         </div>
         <div id="multiFolderRow">
-          <p class="hint">탐색기에서 폴더를 고른 뒤, 그 안에서 서로 대조할 파일을 고르세요. 한글·PDF·워드·엑셀·파워포인트·텍스트 파일을 지원합니다.</p>
+          <p class="hint">폴더에서 한글·PDF·워드·엑셀·파워포인트·텍스트 파일을 2~20개 고르세요. 한글 파일(HWPX·HWP)만 바로 수정할 수 있습니다.</p>
           <button type="button" class="btn btn-sm btn-primary" id="multiBrowseBtn">폴더 선택</button>
         </div>
         <div class="multi-picker hidden" id="multiPicker">
@@ -668,8 +676,8 @@
           <div class="form-row">
             <label class="sr-only" for="multiPickerQuery">파일 이름 찾기</label>
             <input type="text" id="multiPickerQuery" placeholder="파일 이름 찾기" autocomplete="off" />
-            <button type="button" class="btn btn-xs btn-secondary" id="multiPickAllBtn">모두 선택</button>
           </div>
+          <label class="checkbox-inline multi-all"><input type="checkbox" id="multiPickAll" /><span id="multiPickAllLabel">전체 선택</span></label>
           <div class="tree-scroll multi-pick-list" id="multiPickerList" role="group" aria-label="폴더 안의 파일"></div>
           <div class="hint" id="multiPickerHint" role="status"></div>
           <div class="btn-row">

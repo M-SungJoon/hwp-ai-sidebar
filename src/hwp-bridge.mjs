@@ -197,6 +197,21 @@ export async function convertHwpFile({ inPath, outPath }) {
   return runBridge('convert', { path: inPath, out: outPath }, 150_000);
 }
 
+/** 창을 띄우지 않은 별도 한글로 HWP 사본의 글을 고쳐 저장한다. checkPath = 저장한 파일을 다시 열어 바꾼 HWPX. → { found } */
+export async function patchHwpFile({ inPath, outPath, checkPath, patches }) {
+  return runBridge('patch-file', { in: inPath, out: outPath, check: checkPath, patches: JSON.stringify(patches) }, 180_000);
+}
+
+/** 이 파일이 열린 한글 창의 그 탭을 앞에 둔다. → { found, instance } */
+export async function focusHwpFile(filePath) {
+  return runBridge('focus-file', { path: filePath }, 15_000);
+}
+
+/** 계획한 자리(entry)의 글을 한글 창에서 선택해 보여 준다. → { found } */
+export async function selectInHwp({ entry, target }) {
+  return runBridge('select-text', { ...targetOpts(target), entry: JSON.stringify(entry) }, 45_000);
+}
+
 export async function getHwpDocState(target) {
   return runBridge('doc-state', targetOpts(target), 30_000);
 }
@@ -250,9 +265,11 @@ export async function patchTextInHwp({
   backupDir,
   skipBackup = false,
   expectedTextHash = '',
+  save = false,
 }) {
   const opts = {
     ...targetOpts(target),
+    ...(save ? { save: 'true' } : {}),
     ...(expectedTextHash ? { 'expected-text-hash': expectedTextHash } : {}),
     patches: JSON.stringify(Array.isArray(patches) ? patches : []),
   };
