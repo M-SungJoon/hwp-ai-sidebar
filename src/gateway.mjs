@@ -22,7 +22,8 @@ import {
   stopHwpBridge,
 } from './hwp-bridge.mjs';
 import { createHwpSync } from './hwp-sync.mjs';
-import { createHighlightStore, takeHighlights } from './highlights.mjs';
+import { buildMultiWorkbook, buildReviewWorkbook } from './export-report.mjs';
+import { createHighlightStore, memoText, takeHighlights } from './highlights.mjs';
 import { createStorage } from './storage.mjs';
 import { ensureConfig, startCoreServer } from './core-server.mjs';
 import { createReviewIndex, isSameSource } from './reviews.mjs';
@@ -217,6 +218,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
           refs: (p.split?.refs?.length ? p.split.refs : [p.insertedRef]).filter(Boolean),
           before: p.split?.before ?? null,
         })),
+        notes: new Map(list(proposals, 'proposals').filter((p) => p.status === 'applied').map((p) => [p.pid, memoText(p)])),
       };
     },
   });
@@ -234,10 +236,11 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     }
   }
 
-  /** 형광펜으로 표시한 곳: 전체 곳 수와 제안 번호. 이 문서가 한글과 연결돼 있을 때만 있다 */
+  /** 형광펜과 메모로 표시한 곳: 각각의 수와 제안 번호. 이 문서가 한글과 연결돼 있을 때만 있다 */
   const highlightView = () => {
     const marks = hwpSync.docId === session.docId ? hwpSync.marks : [];
-    return { total: marks.length, pids: [...new Set(marks.map((m) => m.pid).filter((x) => x != null))] };
+    const memos = marks.filter((m) => m.memo).length;
+    return { total: marks.length - memos, memos, pids: [...new Set(marks.map((m) => m.pid).filter((x) => x != null))] };
   };
   const sessionView = () => ({ ...session, hwpPending: hwpSync.pending, highlights: highlightView() });
   // 불러온 문서가 있으면 그 한글 창(hwnd)만, 없으면 사용자가 고른 순번의 창을 사용
@@ -457,11 +460,11 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     }
   }
 
-  /** 추출한 본문을 읽으면서 사이드바가 칠한 형광펜을 떼어 낸다. 떼지 못해도 불러오기는 되어야 한다 */
+  /** 추출한 본문을 읽으면서 사이드바가 칠한 형광펜과 단 메모를 떼어 낸다. 떼지 못해도 불러오기는 되어야 한다 */
   async function readSnapshot(snap) {
     const bytes = fs.readFileSync(snap.outPath);
     return takeHighlights(bytes).catch((err) => {
-      console.error('[highlights] 불러온 문서의 형광펜을 읽지 못했습니다:', err.message);
+      console.error('[highlights] 불러온 문서의 형광펜·메모를 읽지 못했습니다:', err.message);
       return { bytes, found: [] };
     });
   }
@@ -1377,6 +1380,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       allowOverwrite: req.body?.allowOverwrite === true,
       textOnly: req.body?.textOnly === true,
       highlight: req.body?.highlight === true,
+      memo: req.body?.memo === true,
       backup: { backupDir: BACKUP_DIR, skipBackup: hasExistingBackup },
       prepareFull,
     });
@@ -1399,10 +1403,10 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     res.json({ ok: true, applied, session: sessionView() });
   }));
 
-  // 반영한 곳에 칠한 형광펜 지우기. pids 가 없으면 모두 지운다
+  // 반영한 곳에 칠한 형광펜과 단 메모 지우기. pids 가 없으면 모두 지운다
   app.post('/api/sidebar/docs/:id/highlights/clear', wrap(async (req, res) => {
     const pids = Array.isArray(req.body?.pids) ? req.body.pids.map(Number).filter(Number.isInteger) : null;
-    if (pids && !pids.length) return res.status(400).json({ ok: false, error: '형광펜을 지울 제안이 없습니다.' });
+    if (pids && !pids.length) return res.status(400).json({ ok: false, error: '표시를 지울 제안이 없습니다.' });
     const result = await hwpSync.clearMarks({ docId: req.params.id, pids });
     res.json({ ok: true, ...result, session: sessionView() });
   }));
@@ -1416,6 +1420,24 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     res.setHeader('Content-Type', 'application/vnd.hancom.hwpx');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
     res.send(buf);
+  }));
+
+  function sendWorkbook(res, name, bytes) {
+    const d = new Date();
+    const stamp = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${name}_${stamp}.xlsx`)}`);
+    res.send(bytes);
+  }
+
+  // 검토 결과를 엑셀 표로 내보내기
+  app.get('/api/sidebar/docs/:id/report', wrap(async (req, res) => {
+    const id = req.params.id;
+    const [doc, proposals, memos] = await Promise.all(['', '/proposals', '/memos'].map((x) => coreFetch(`/api/docs/${id}${x}`)));
+    const list = (x, key) => (Array.isArray(x) ? x : (x?.[key] || []));
+    const title = (session.docId === id && (session.sourceName || session.title)) || doc.title || '문서';
+    const bytes = await buildReviewWorkbook({ title, proposals: list(proposals, 'proposals'), memos: list(memos, 'memos') });
+    sendWorkbook(res, `${title.replace(/\.hwpx?$/i, '')}_검토결과`, bytes);
   }));
 
   // 제안 텍스트(+문단 ref 기반 문맥·출현 순번)로 한글 본문 정확한 위치 이동 및 하이라이트
@@ -1667,6 +1689,11 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     exceptions: () => formatExceptionsPromptBlock(readExceptions()),
   });
   app.get('/api/sidebar/multi', (req, res) => res.json({ ok: true, multi: multi.view() }));
+  app.get('/api/sidebar/multi/report', wrap(async (req, res) => {
+    const { review } = multi.view();
+    if (!review) return res.status(404).json({ ok: false, error: '내보낼 대조 결과가 없습니다.' });
+    sendWorkbook(res, '파일대조결과', await buildMultiWorkbook(review));
+  }));
   app.post('/api/sidebar/multi/scan', wrap(async (req, res) => res.json({ ok: true, folder: await multi.scan(req.body?.path) })));
   app.post('/api/sidebar/multi/link', wrap(async (req, res) => res.json({ ok: true, multi: multi.link(req.body?.root, req.body?.files) })));
   app.post('/api/sidebar/multi/review', wrap(async (req, res) => {

@@ -345,6 +345,50 @@ test('불러온 파일에서 사이드바가 칠한 형광펜만 떼고, 어느 
   assert.equal((await HwpxDoc.load(again.bytes)).sections[0].xml, (await HwpxDoc.load(plain)).sections[0].xml);
 });
 
+test('불러온 파일에서 사이드바가 단 메모만 떼고, 덧붙인 글까지 기억해 제안과 잇는다', async () => {
+  const { memoText, takeHighlights, matchFound } = await import('../src/highlights.mjs');
+  const { HwpxDoc } = await import('../vendor/hwpxcowork/engine/doc.js');
+  const doc = await HwpxDoc.load(fs.readFileSync(SAMPLE));
+  const plain = doc.paragraphs({ view: 'final', nested: true }).map((p) => p.text);
+  const [a, b] = doc.paragraphs({ view: 'final', nested: true }).filter((p) => p.text.length > 8);
+  const note = memoText({ pid: 7, type: 'replace', find: '전', replace: '후' });
+  doc.addMemo(a.ref, { start: 2, end: 5, author: '나', text: `${note}\n확인했음` });
+  doc.addMemo(b.ref, { start: 0, end: 3, author: '나', text: '내가 쓴 메모' });
+  const { bytes, found } = await takeHighlights(await doc.save());
+  const after = await HwpxDoc.load(bytes);
+  assert.deepEqual(after.memos().map((m) => m.text), ['내가 쓴 메모']);
+  const list = after.paragraphs({ view: 'final', nested: true });
+  assert.deepEqual(list.map((p) => p.text), plain);
+  assert.deepEqual(found.map((f) => [f.text, f.pos, f.memo]), [[a.text.slice(2, 5), 2, `${note}\n확인했음`]]);
+  const [mark] = matchFound(found, list, [{ pid: 7, ref: 's9/p9', pos: 0, text: '다른 글', memo: note }]);
+  assert.deepEqual([mark.pid, mark.ref, mark.memo], [7, a.ref, `${note}\n확인했음`]);
+  // 형광펜 기록과 메모 기록은 서로 섞이지 않는다
+  assert.equal(matchFound(found, list, [{ pid: 9, ref: a.ref, pos: 2, text: a.text.slice(2, 5) }])[0].pid, null);
+});
+
+test('검토 결과를 상태·위치·전후·사유가 있는 엑셀 표로 내보낸다', async () => {
+  const { default: ExcelJS } = await import('exceljs');
+  const id = await upload();
+  const pids = await propose(id);
+  assert.equal((await side(`/docs/${id}/proposals/${pids[0]}/apply`, {})).ok, true);
+  assert.equal((await side(`/docs/${id}/proposals/${pids[1]}/reject`, {})).ok, true);
+  const res = await fetch(`http://127.0.0.1:${gw.port}/api/sidebar/docs/${id}/report`);
+  assert.equal(res.status, 200);
+  assert.match(decodeURIComponent(res.headers.get('content-disposition')), /sample_검토결과_\d{8}\.xlsx/);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await res.arrayBuffer());
+  const sheet = book.getWorksheet('검토 결과');
+  const headAt = sheet.views[0].ySplit;
+  const rowOf = (n) => sheet.getRow(n).values.slice(1).map((v) => (v?.richText ? v.richText.map((t) => t.text).join('') : v));
+  assert.deepEqual(rowOf(headAt), ['번호', '상태', '유형', '위치', '변경 전', '변경 후', '사유']);
+  const rows = Array.from({ length: sheet.rowCount - headAt }, (_, i) => rowOf(headAt + 1 + i));
+  assert.deepEqual(rows.map((r) => r[0]).sort((x, y) => x - y), pids);
+  const byPid = new Map(rows.map((r) => [r[0], r]));
+  assert.deepEqual(pids.slice(0, 3).map((pid) => byPid.get(pid)[1]), ['반영', '거절', '대기']);
+  for (const r of rows) assert.equal(r[5], `${r[4]}(고침)`);
+  assert.match(String(sheet.getCell(4, 1).value), new RegExp(`전체 ${pids.length}건`));
+});
+
 test('다중파일 모드: 폴더에서 고른 파일을 동의받아 대조하고, 단일파일 문서는 건드리지 않는다', async () => {
   const docs = path.join(dir, '대조할 문서');
   fs.mkdirSync(docs);
@@ -378,4 +422,15 @@ test('다중파일 모드: 폴더에서 고른 파일을 동의받아 대조하�
   assert.deepEqual(multi.review.findings[0].evidence.map((e) => [e.name, e.value]), [['a.txt', '100억원'], ['b.txt', '120억원']]);
   assert.equal((await side('/multi/done', { reviewId: multi.review.id, findingId: 1, done: true })).multi.review.findings[0].done, true);
   assert.deepEqual((await side('/state')).session, sessionBefore);
+
+  const report = await fetch(`http://127.0.0.1:${gw.port}/api/sidebar/multi/report`);
+  assert.equal(report.status, 200);
+  const { default: ExcelJS } = await import('exceljs');
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await report.arrayBuffer());
+  const sheet = book.getWorksheet('대조 결과');
+  const from = sheet.views[0].ySplit + 1;
+  assert.deepEqual([from, from + 1].map((n) => [6, 8, 9].map((col) => sheet.getCell(n, col).value)), [['a.txt', '100억원', '총사업비 100억원'], ['b.txt', '120억원', '총사업비 120억원']]);
+  assert.equal(sheet.getCell(from + 1, 4).master.address, sheet.getCell(from, 4).address);
+  assert.equal(sheet.getCell(from, 11).value, '확인');
 });

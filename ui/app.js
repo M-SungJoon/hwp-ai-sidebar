@@ -1,4 +1,4 @@
-import { classifyProposalCategory } from './proposal-category.js';
+import { PROPOSAL_CATEGORIES, TYPE_LABELS, classifyProposalCategory, formatRefLabel, getProposalBadgeInfo } from './proposal-category.js';
 import { createMultiView } from './multi.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,40 +16,6 @@ const SYNC_METHOD_LABELS = {
   'block-export-hwpx': '열린 본문 불러옴',
   'manual-upload': '파일 직접 열기',
 };
-
-const TYPE_LABELS = {
-  replace: '문장 수정',
-  insert: '문단 추가',
-  delete: '문단 삭제',
-  delete_paragraphs: '문단 삭제',
-  move_paragraphs: '문단 이동',
-  format: '서식 변경',
-  restyle: '스타일/서식',
-  table: '표 추가',
-  table_edit: '표 편집',
-  figure: '그림',
-  toc: '차례',
-  page_layout: '쪽 구성',
-};
-
-const PROPOSAL_CATEGORIES = [
-  { id: 'number', label: '수치·날짜', badgeClass: 'badge-cat-number' },
-  { id: 'sentence', label: '문장·내용', badgeClass: 'badge-cat-sentence' },
-  { id: 'word', label: '용어·오탈자', badgeClass: 'badge-cat-word' },
-  { id: 'symbol', label: '기호·단위', badgeClass: 'badge-cat-symbol' },
-  { id: 'spacing', label: '띄어쓰기', badgeClass: 'badge-cat-spacing' },
-  { id: 'structure', label: '서식·구조', badgeClass: 'badge-cat-structure' },
-];
-const PROPOSAL_CATEGORY_MAP = new Map(PROPOSAL_CATEGORIES.map((c) => [c.id, c]));
-
-function getProposalBadgeInfo(p) {
-  if (!p) return { label: '문장 수정', badgeClass: 'badge-type' };
-  if (p.type !== 'replace') {
-    return { label: TYPE_LABELS[p.type] || p.type, badgeClass: 'badge-cat-structure' };
-  }
-  const cat = PROPOSAL_CATEGORY_MAP.get(classifyProposalCategory(p));
-  return cat ? { label: cat.label, badgeClass: cat.badgeClass } : { label: '문장 수정', badgeClass: 'badge-type' };
-}
 
 const ALL_FOCUS_IDS = ['numbers', 'sentence', 'word', 'symbol', 'spacing'];
 const FOCUS_LABELS = {
@@ -189,6 +155,7 @@ function loadPrefs() {
     if (p.applyMode === 'replace' || p.applyMode === 'reload') $('applyModeSelect').value = p.applyMode;
     if (typeof p.tracked === 'boolean') $('trackedCheck').checked = p.tracked;
     if (typeof p.highlight === 'boolean') $('highlightCheck').checked = p.highlight;
+    if (typeof p.changeMemo === 'boolean') $('memoCheck').checked = p.changeMemo;
     if (typeof p.saveFirst === 'boolean') $('saveFirstCheck').checked = p.saveFirst;
     if (typeof p.singleKeys === 'boolean') $('singleKeysCheck').checked = p.singleKeys;
     if (typeof p.groupDuplicates === 'boolean') state.groupDuplicates = p.groupDuplicates;
@@ -200,6 +167,7 @@ function savePrefs() {
       applyMode: $('applyModeSelect')?.value || 'replace',
       tracked: Boolean($('trackedCheck')?.checked),
       highlight: $('highlightCheck').checked,
+      changeMemo: $('memoCheck').checked,
       saveFirst: Boolean($('saveFirstCheck')?.checked),
       groupDuplicates: Boolean(state.groupDuplicates),
       singleKeys: $('singleKeysCheck').checked,
@@ -427,21 +395,6 @@ function fileExtBadge(name) {
 function fileExtLower(name) {
   const m = /\.([a-z0-9]{1,6})$/i.exec(String(name || ''));
   return m ? `.${m[1].toLowerCase()}` : '';
-}
-
-function formatRefLabel(ref) {
-  if (!ref) return '';
-  const s = String(ref);
-  const nm = /^s(\d+)\/p(\d+)((?:\/n\d+)+)$/.exec(s);
-  if (nm) {
-    const nums = nm[3].slice(1).split('/').map((part) => Number(part.slice(1)) + 1);
-    return `${Number(nm[2]) + 1}번째 문단 · 표/칸 ${nums.join('-')}`;
-  }
-  const m = /^s(\d+)\/p(\d+)$/.exec(s);
-  if (m) return Number(m[1]) > 0 ? `${Number(m[1]) + 1}구역 · ${Number(m[2]) + 1}번째 문단` : `${Number(m[2]) + 1}번째 문단`;
-  const tm = /^s(\d+)\/t(\d+)\/r(\d+)\/c(\d+)/.exec(s);
-  if (tm) return `표 ${Number(tm[2]) + 1} (${Number(tm[3]) + 1}행 ${Number(tm[4]) + 1}열)`;
-  return s;
 }
 
 function getActiveHwpInstance() {
@@ -2482,18 +2435,21 @@ function renderConnectHint(hasHwp, itemCount, appliedCount) {
   $('connectHwpBtn').disabled = state.busy;
 }
 
-/** 이 제안들이 한글에 형광펜으로 표시돼 있는지 */
+/** 이 제안들이 한글에 형광펜이나 메모로 표시돼 있는지 */
 const hasHighlight = (pids) => pids.some((pid) => state.session?.highlights?.pids.includes(Number(pid)));
 
-/** 반영 탭에서 남은 형광펜 수를 알리고 한 번에 지우게 한다 */
+/** "형광펜 3곳, 메모 2개" 꼴로 적는다. 없는 것은 뺀다 */
+const marksText = (pens, memos) => [pens ? `형광펜 ${pens}곳` : '', memos ? `메모 ${memos}개` : ''].filter(Boolean).join(', ');
+
+/** 반영 탭에서 남은 표시 수를 알리고 한 번에 지우게 한다 */
 function renderHighlightHint(mismatch) {
-  const total = state.session?.highlights?.total || 0;
-  $('highlightHint').classList.toggle('hidden', state.filter !== 'applied' || !total);
-  $('highlightHintText').textContent = `한글에 형광펜으로 표시한 곳이 ${total}군데 있습니다.`;
+  const { total = 0, memos = 0 } = state.session?.highlights || {};
+  $('highlightHint').classList.toggle('hidden', state.filter !== 'applied' || !(total + memos));
+  $('highlightHintText').textContent = `한글에 남은 표시: ${marksText(total, memos)}`;
   $('clearHighlightsBtn').disabled = state.busy || mismatch;
 }
 
-/** 한글에 칠한 형광펜을 지운다. pids 가 없으면 모두 */
+/** 한글에 표시한 형광펜과 메모를 지운다. pids 가 없으면 모두 */
 async function clearHighlights(pids = null) {
   if (!state.session?.docId || state.busy) return;
   state.busy = true;
@@ -2507,8 +2463,8 @@ async function clearHighlights(pids = null) {
     });
     setDocumentSession(res.session);
     notice = res.missed
-      ? [`형광펜 ${res.cleared}군데를 지웠습니다. ${res.missed}군데는 한글에서 위치를 확인하지 못했습니다. [다시 불러오기] 후 다시 지워 주세요.`, 'info', 0]
-      : [`형광펜 ${res.cleared}군데를 지웠습니다.`, 'success', 3000];
+      ? [`한글에 표시한 형광펜·메모 ${res.cleared}개를 지웠습니다. ${res.missed}개는 한글에서 확인하지 못했습니다. [다시 불러오기] 후 다시 지워 주세요.`, 'info', 0]
+      : [`한글에 표시한 형광펜·메모 ${res.cleared}개를 지웠습니다.`, 'success', 3000];
   } catch (e) {
     notice = [e.message, 'error'];
   } finally {
@@ -2558,9 +2514,11 @@ function renderProposalList() {
   const totalInTab = state.filter === 'memos'
     ? memos.length
     : (state.filter === 'pending' ? pending.length : state.filter === 'applied' ? applied.length : rejected.length);
+  const hasResults = pending.length + applied.length + rejected.length + memos.length > 0;
+  $('exportReportBtn').classList.toggle('hidden', !hasResults);
   const toolbar = $('proposalToolbar');
   if (toolbar) {
-    const showToolbar = Boolean(state.session?.docId) && (totalInTab > 0 || query.length > 0 || (state.exceptions?.length || 0) > 0);
+    const showToolbar = Boolean(state.session?.docId) && (totalInTab > 0 || hasResults || query.length > 0 || (state.exceptions?.length || 0) > 0);
     toolbar.classList.toggle('hidden', !showToolbar);
   }
   renderSearchBarState();
@@ -2805,7 +2763,7 @@ function renderProposalList() {
   }
 
   const unmarkButton = (pids, subject) => (hasHighlight(pids)
-    ? `<button type="button" class="btn btn-xs btn-ghost prop-unmark" data-pids="${pids.join(',')}" ${ariaFor('형광펜 지우기', subject)} ${state.busy || mismatch ? 'disabled' : ''}>형광펜 지우기</button>`
+    ? `<button type="button" class="btn btn-xs btn-ghost prop-unmark" data-pids="${pids.join(',')}" ${ariaFor('표시 지우기', subject)} ${state.busy || mismatch ? 'disabled' : ''} title="한글에 표시한 형광펜과 메모를 지웁니다">표시 지우기</button>`
     : '');
 
   const renderSingleCard = (p) => {
@@ -3833,6 +3791,7 @@ async function pushCurrentDocToHangul({ skipBackupIfExists = true, locate = null
       ...(allowOverwrite ? { allowOverwrite: true } : {}),
       ...(textOnly ? { textOnly: true } : {}),
       highlight: $('highlightCheck').checked,
+      memo: $('memoCheck').checked,
     }),
   });
   let res;
@@ -3852,10 +3811,12 @@ async function pushCurrentDocToHangul({ skipBackupIfExists = true, locate = null
   return res;
 }
 
-/** 고친 곳을 형광펜으로 표시했는지 완료 알림에 덧붙일 문구 */
+/** 고친 곳을 형광펜과 메모로 표시했는지 완료 알림에 덧붙일 문구 */
 function highlightNote({ applied } = {}) {
-  if (applied?.highlightMissed) return ` 형광펜은 ${applied.highlightMissed}군데에 표시하지 못했습니다.`;
-  return applied?.highlighted ? ' 고친 곳은 형광펜으로 표시했습니다. 반영 탭에서 지울 수 있습니다.' : '';
+  const missed = marksText(applied?.highlightMissed, applied?.memoMissed);
+  if (missed) return ` 한글에 표시하지 못한 것: ${missed}.`;
+  const kinds = applied?.memoed ? `${applied.highlighted ? '형광펜과 ' : ''}메모로` : applied?.highlighted ? '형광펜으로' : '';
+  return kinds ? ` 고친 곳은 ${kinds} 표시했습니다. 반영 탭에서 지울 수 있습니다.` : '';
 }
 
 function pendingLabel(pending) {
@@ -4460,6 +4421,7 @@ $('reconnectServerBtn').addEventListener('click', () => pollState());
 $('applyModeSelect').addEventListener('change', savePrefs);
 $('trackedCheck').addEventListener('change', savePrefs);
 $('highlightCheck').addEventListener('change', savePrefs);
+$('memoCheck').addEventListener('change', savePrefs);
 $('clearHighlightsBtn').addEventListener('click', () => clearHighlights());
 $('saveFirstCheck').addEventListener('change', savePrefs);
 $('singleKeysCheck').addEventListener('change', savePrefs);
@@ -4504,6 +4466,10 @@ $('downloadHwpxBtn').addEventListener('click', () => {
   if (!state.session?.docId) return;
   const kind = $('trackedCheck').checked ? 'tracked' : 'working';
   window.location.href = `/api/sidebar/docs/${encodeURIComponent(state.session.docId)}/download?kind=${kind}`;
+});
+
+$('exportReportBtn').addEventListener('click', () => {
+  if (state.session?.docId) window.location.href = `/api/sidebar/docs/${encodeURIComponent(state.session.docId)}/report`;
 });
 
 // 일괄 작업 인라인 2단계 확인

@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
@@ -2837,6 +2838,12 @@ namespace HwpAiSidebar
             return SelectInParagraph(hwp, entry, find, para, list, number);
         }
 
+        /// 표시할 자리를 가리는 열쇠. 형광펜과 메모가 같은 곳이면 한 번만 찾는다
+        private static string SpotKey(Dictionary<string, object> entry)
+        {
+            return string.Join("\n", new[] { "bodyPara", "paraKey", "paraNth", "para", "offset", "place", "occurrence", "find" }.Select(k => GetObjStr(entry, k)));
+        }
+
         private static bool SelectInParagraph(dynamic hwp, Dictionary<string, object> entry, string find, string para, int list, int number)
         {
             string text = GetParagraphTextAt(hwp, list, number).Replace("\r", "").TrimEnd('\n');
@@ -2847,7 +2854,82 @@ namespace HwpAiSidebar
             return numberLen >= 0 && SelectByOffset(hwp, list, number, GetObjInt(entry, "offset", 0), GetObjInt(entry, "offsetHidden", 0), numberLen, find);
         }
 
-        /// 고친 곳에 형광펜을 칠하거나(erase=false) 지운다. 글은 바꾸지 않고, 위치를 정확히 확인한 곳만 손댄다
+        /// at(리스트, 문단, 시작, 끝)의 글에 메모를 단다. 선택이 어긋났거나 메모 안으로 들어가지 못하면 아무것도 넣지 않는다.
+        /// expected = 표 칸이면 그 자리에 있어야 할 글. 본문 문단은 번호가 밀리지 않아 다시 읽지 않는다
+        private static bool InsertMemo(dynamic hwp, int[] at, string expected, string memo)
+        {
+            if (at[0] != 0 && RangeText(hwp, at[0], at[1], at[2], at[3]) != expected) return false;
+            if (!SelectRange(hwp, at[0], at[1], at[2], at[3])) return false;
+            if (!Convert.ToBoolean(hwp.HAction.Run("InsertFieldMemo"))) return false;
+            try
+            {
+                int l, p, pos;
+                GetCaretPos(hwp, out l, out p, out pos);
+                if (!IsMemoList(hwp, l, new Dictionary<int, bool>())) return false;
+                InsertPlainText(hwp, memo.Replace("\n", "\r\n")); // 줄마다 넣으면 그때마다 화면을 다시 그려 몇 배 느리다
+                return true;
+            }
+            finally { try { hwp.Run("CloseEx"); } catch { } }
+        }
+
+        /// 이 자리에 달린 메모의 글(공백 없음)이 wanted 가운데 하나와 똑같으면 그 글을, 아니면 빈 문자열을 돌려준다.
+        /// 메모 끝에 사용자가 덧붙인 글이 있으면 같은 메모로 보지 않는다
+        private static string MatchMemoAt(dynamic hwp, object anchor, ICollection<string> wanted)
+        {
+            hwp.SetPosBySet(anchor);
+            string text = "", hit = "";
+            try
+            {
+                if (!Convert.ToBoolean(hwp.InitScan(7, 0x0003, 0, 0, 0, 0))) return "";
+                for (int n = 0; n < 200; n++)
+                {
+                    string raw = "";
+                    int state = Convert.ToInt32(hwp.GetText(out raw));
+                    if (hit.Length > 0) return state == 5 || state <= 1 || state > 100 ? hit : "";
+                    if (state <= 1 || state > 100) return "";
+                    text += CompactForCompare(raw);
+                    if (text.Length == 0) continue;
+                    if (wanted.Contains(text)) { hit = text; continue; }
+                    bool possible = false;
+                    foreach (string w in wanted) if (w.StartsWith(text, StringComparison.Ordinal)) { possible = true; break; }
+                    if (!possible) return "";
+                }
+                return "";
+            }
+            finally { try { hwp.ReleaseScan(); } catch { } }
+        }
+
+        /// 글이 똑같은 메모를 찾아 지운다. 지운 메모의 글을 돌려준다
+        private static List<string> DeleteMemos(dynamic hwp, List<string> wanted, Dictionary<string, string> opts)
+        {
+            var left = new List<string>(wanted);
+            var found = new List<object>();
+            var deleted = new List<string>();
+            try { hwp.Run("Cancel"); } catch { }
+            object ctrl = hwp.HeadCtrl;
+            while (ctrl != null && left.Count > 0 && !IsPastDeadline(opts))
+            {
+                string text = "";
+                if (Convert.ToString(((dynamic)ctrl).CtrlID) == "%%me")
+                    text = MatchMemoAt(hwp, ((dynamic)ctrl).GetAnchorPos(0), left);
+                object next = ((dynamic)ctrl).Next;
+                if (text.Length > 0) { found.Add(ctrl); left.Remove(text); deleted.Add(text); }
+                else ReleaseCom(ctrl);
+                ctrl = next;
+            }
+            ReleaseCom(ctrl);
+            for (int i = found.Count - 1; i >= 0; i--)
+            {
+                bool ok = false;
+                try { ok = Convert.ToBoolean(hwp.DeleteCtrl(found[i])); } catch { }
+                if (!ok) deleted.RemoveAt(i);
+                ReleaseCom(found[i]);
+            }
+            return deleted;
+        }
+
+        /// 고친 곳에 형광펜을 칠하고 메모를 달거나(erase=false) 지운다. 글은 바꾸지 않고, 위치를 정확히 확인한 곳만 손댄다.
+        /// memo 가 있는 항목은 메모만, 없는 항목은 형광펜만 다룬다
         private static Dictionary<string, object> CmdMark(Dictionary<string, string> opts)
         {
             var rawList = NewJson().Deserialize<object[]>(Opt(opts, "marks") ?? "");
@@ -2880,22 +2962,41 @@ namespace HwpAiSidebar
                 List<IntPtr> frozenChildren = FreezeChildRedraw(topPtr);
                 var results = new List<Dictionary<string, object>>();
                 var fallback = new System.Diagnostics.Stopwatch();
+                bool hasMemo = false;
+                foreach (object raw in rawList) if (GetObjStr(raw as Dictionary<string, object>, "memo").Length > 0) hasMemo = true;
+                // 메모를 달거나 지우면 본문 텍스트 지문도 바뀐다
+                string hashBefore = hasMemo ? ComputeTextHash(hwp) : "";
+                var memos = new List<Tuple<int, int[], string, string>>();
+                var spots = new Dictionary<string, Tuple<int[], string>>();
                 try
                 {
                     Dictionary<string, List<int[]>> index = IndexEntries(hwp, rawList);
                     foreach (object rawObj in rawList)
                     {
                         var entry = rawObj as Dictionary<string, object>;
-                        string find = GetObjStr(entry, "find");
+                        string find = GetObjStr(entry, "find"), memo = GetObjStr(entry, "memo");
                         string reason = "", place = "";
                         try
                         {
-                            if (find.Length == 0) reason = "invalid";
+                            if (erase && memo.Length > 0) reason = "not-found"; // 아래에서 메모의 글로 찾아 지운다
+                            else if (find.Length == 0) reason = "invalid";
                             else if (IsPastDeadline(opts)) reason = "deadline";
+                            else if (memo.Length > 0 && spots.ContainsKey(SpotKey(entry)))
+                                memos.Add(Tuple.Create(results.Count, spots[SpotKey(entry)].Item1, spots[SpotKey(entry)].Item2, memo));
                             else if (!SelectMarkTarget(hwp, entry, find, opts, ref index) && !FindMarkTarget(hwp, entry, find, fallback)) reason = "not-found";
                             else if (erase)
                             {
                                 if (!Convert.ToBoolean(hwp.HAction.Run("MarkPenDelete"))) reason = "rejected";
+                            }
+                            else if (memo.Length > 0)
+                            {
+                                int aL, aP, aPos, bL, bP, bPos, aMode;
+                                if (!TryGetSelectionRange(hwp, out aL, out aP, out aPos, out bL, out bP, out bPos, out aMode) || aL != bL || aP != bP) reason = "not-found";
+                                else
+                                {
+                                    var at = new[] { aL, aP, aPos, bPos };
+                                    memos.Add(Tuple.Create(results.Count, at, aL == 0 ? "" : (string)RangeText(hwp, aL, aP, aPos, bPos), memo));
+                                }
                             }
                             else
                             {
@@ -2905,11 +3006,49 @@ namespace HwpAiSidebar
                                 pset.Color = hwp.RGBColor((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
                                 int mL, mP, mPos, nL, nP, nPos, mMode;
                                 if (TryGetSelectionRange(hwp, out mL, out mP, out mPos, out nL, out nP, out nPos, out mMode)) place = mL + "/" + mP;
+                                string shown = hasMemo && mL > 0 ? DecodeEntities(GetSelectedTextTrimmed(hwp)) : "";
                                 if (!Convert.ToBoolean(act.Execute("MarkPenShape", pset.HSet))) reason = "rejected";
+                                if (hasMemo && place.Length > 0 && mL == nL && mP == nP)
+                                    spots[SpotKey(entry)] = Tuple.Create(new[] { mL, mP, mPos, nPos }, shown);
                             }
                         }
                         catch (Exception ex) { reason = ex.Message; }
                         results.Add(new Dictionary<string, object> { { "ok", reason.Length == 0 }, { "reason", reason }, { "place", place } });
+                    }
+                    // 메모를 달면 그 뒤에 있는 표 칸의 번호가 밀린다. 자리를 모두 찾아 둔 뒤 문서 뒤쪽부터 단다
+                    memos.Sort((a, b) =>
+                    {
+                        for (int i = 0; i < 3; i++) if (a.Item2[i] != b.Item2[i]) return b.Item2[i].CompareTo(a.Item2[i]);
+                        return b.Item1.CompareTo(a.Item1);
+                    });
+                    foreach (var m in memos)
+                    {
+                        string reason = "";
+                        try
+                        {
+                            if (IsPastDeadline(opts)) reason = "deadline";
+                            else if (!InsertMemo(hwp, m.Item2, m.Item3, m.Item4)) reason = "rejected";
+                        }
+                        catch (Exception ex) { reason = ex.Message; }
+                        results[m.Item1]["ok"] = reason.Length == 0;
+                        results[m.Item1]["reason"] = reason;
+                    }
+                    if (erase && hasMemo)
+                    {
+                        var wanted = new List<string>();
+                        foreach (object raw in rawList)
+                        {
+                            string text = CompactForCompare(GetObjStr(raw as Dictionary<string, object>, "memo"));
+                            if (text.Length > 0) wanted.Add(text);
+                        }
+                        List<string> deleted = DeleteMemos(hwp, wanted, opts);
+                        for (int i = 0; i < rawList.Length; i++)
+                        {
+                            string text = CompactForCompare(GetObjStr(rawList[i] as Dictionary<string, object>, "memo"));
+                            if (text.Length == 0 || !deleted.Remove(text)) continue;
+                            results[i]["ok"] = true;
+                            results[i]["reason"] = "";
+                        }
                     }
                 }
                 finally
@@ -2935,6 +3074,8 @@ namespace HwpAiSidebar
                 return new Dictionary<string, object>
                 {
                     { "ok", true },
+                    { "hashBefore", hashBefore },
+                    { "textHash", hasMemo ? ComputeTextHash(hwp) : "" },
                     { "results", results },
                     { "formatBefore", formatBefore },
                     { "formatHash", formatBefore.Length == 0 ? "" : ComputeFormatHash(hwp, docPath) }

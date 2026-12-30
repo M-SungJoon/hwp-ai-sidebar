@@ -1,4 +1,4 @@
-// 제안을 유형별로 나눈다. 화면과 테스트가 함께 쓴다.
+// 제안을 유형별로 나누고 이름과 위치 표시를 정한다. 화면과 엑셀 내보내기, 테스트가 함께 쓴다.
 
 const UNIT_RE = /(㏈|㎩|㎐|㎑|㎒|㎧|㎹|㎿|㎘|㎞|㎝|㎜|㎡|㎥|μ|µ|dB|Hz|kHz|Pa|m\/s|m²|m³|min|MW|kW)/i;
 const SYMBOL_RE = /[\s～∼~․·ㆍ·‧∙・•‐‑–—−－\-.,·•/()[\]]/g;
@@ -38,4 +38,54 @@ export function classifyProposalCategory(p) {
   // 짧은 단어·전문용어·오탈자 교정 vs 문장·내용 보완
   if (Math.max(a.length, b.length) <= 22 && !/[.?!다함음임]\s*$/.test(b)) return 'word';
   return 'sentence';
+}
+
+export const TYPE_LABELS = {
+  replace: '문장 수정',
+  insert: '문단 추가',
+  delete: '문단 삭제',
+  delete_paragraphs: '문단 삭제',
+  move_paragraphs: '문단 이동',
+  format: '서식 변경',
+  restyle: '스타일/서식',
+  table: '표 추가',
+  table_edit: '표 편집',
+  figure: '그림',
+  toc: '차례',
+  page_layout: '쪽 구성',
+};
+
+export const PROPOSAL_CATEGORIES = [
+  { id: 'number', label: '수치·날짜', badgeClass: 'badge-cat-number' },
+  { id: 'sentence', label: '문장·내용', badgeClass: 'badge-cat-sentence' },
+  { id: 'word', label: '용어·오탈자', badgeClass: 'badge-cat-word' },
+  { id: 'symbol', label: '기호·단위', badgeClass: 'badge-cat-symbol' },
+  { id: 'spacing', label: '띄어쓰기', badgeClass: 'badge-cat-spacing' },
+  { id: 'structure', label: '서식·구조', badgeClass: 'badge-cat-structure' },
+];
+export const PROPOSAL_CATEGORY_MAP = new Map(PROPOSAL_CATEGORIES.map((c) => [c.id, c]));
+
+export function getProposalBadgeInfo(p) {
+  if (!p) return { label: '문장 수정', badgeClass: 'badge-type' };
+  if (p.type !== 'replace') {
+    return { label: TYPE_LABELS[p.type] || p.type, badgeClass: 'badge-cat-structure' };
+  }
+  const cat = PROPOSAL_CATEGORY_MAP.get(classifyProposalCategory(p));
+  return cat ? { label: cat.label, badgeClass: cat.badgeClass } : { label: '문장 수정', badgeClass: 'badge-type' };
+}
+
+/** 문단 주소(s0/p3/n1)를 사람이 읽는 위치로 바꾼다 */
+export function formatRefLabel(ref) {
+  if (!ref) return '';
+  const s = String(ref);
+  const nm = /^s(\d+)\/p(\d+)((?:\/n\d+)+)$/.exec(s);
+  if (nm) {
+    const nums = nm[3].slice(1).split('/').map((part) => Number(part.slice(1)) + 1);
+    return `${Number(nm[2]) + 1}번째 문단 · 표/칸 ${nums.join('-')}`;
+  }
+  const m = /^s(\d+)\/p(\d+)$/.exec(s);
+  if (m) return Number(m[1]) > 0 ? `${Number(m[1]) + 1}구역 · ${Number(m[2]) + 1}번째 문단` : `${Number(m[2]) + 1}번째 문단`;
+  const tm = /^s(\d+)\/t(\d+)\/r(\d+)\/c(\d+)/.exec(s);
+  if (tm) return `표 ${Number(tm[2]) + 1} (${Number(tm[3]) + 1}행 ${Number(tm[4]) + 1}열)`;
+  return s;
 }

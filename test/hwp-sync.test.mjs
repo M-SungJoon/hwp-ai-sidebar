@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { locateEntry } from '../src/multi-hangul.mjs';
 import { paragraphPlaces, planHwpPatches, resolvePositions } from '../src/hwp-patch-plan.mjs';
 import { createHwpSync } from '../src/hwp-sync.mjs';
-import { widenToWords } from '../src/highlights.mjs';
+import { memoText, widenToWords } from '../src/highlights.mjs';
 import { buildLocatePlanFromParagraphs } from '../src/locate-plan.mjs';
 
 const buildPlan = (paragraphs, { find, ...rest }) => buildLocatePlanFromParagraphs(paragraphs, { text: find, ...rest });
@@ -404,6 +404,99 @@ test('찾지 못한 형광펜은 기록에 남겨 다시 지울 수 있고 반�
   h.missPen = () => true;
   assert.deepEqual(await h.sync.clearMarks({ docId: 'd' }), { cleared: 0, missed: 1 });
   assert.equal(h.sync.marks.length, 1);
+});
+
+/** 메모까지 흉내 낸다. 메모를 달면 본문 지문이 바뀌고, 지울 때는 적힌 글로 찾는다 */
+function setupMemos(texts) {
+  const h = setupPens(texts);
+  h.memos = [];
+  h.sent = [];
+  const hash = () => JSON.stringify([h.hwp, h.memos]);
+  const wrap = (fn) => async (opts) => {
+    if (opts.expectedTextHash !== undefined) assert.equal(opts.expectedTextHash, hash(), '메모를 단 뒤의 지문을 기준으로 삼아야 한다');
+    const hashBefore = hash();
+    const res = await fn({ ...opts, expectedTextHash: JSON.stringify(h.hwp) });
+    return { ...res, hashBefore, textHash: hash() };
+  };
+  const mark = async ({ marks, erase }) => {
+    h.sent.push(...marks);
+    const hashBefore = hash();
+    const results = marks.map((m) => {
+      if (!m.memo) return { ok: true, place: '7/0' };
+      if (!erase) { h.memos.push([m.find, m.memo]); return { ok: true }; }
+      const i = h.memos.findIndex(([, t]) => t === m.memo);
+      if (i >= 0) h.memos.splice(i, 1);
+      return { ok: i >= 0 };
+    });
+    return { results, hashBefore, textHash: hash() };
+  };
+  h.core.notes = new Map();
+  h.sync = createHwpSync({
+    loadCore: async () => structuredClone(h.core),
+    bridge: { ...h.bridge, patch: wrap(h.bridge.patch), apply: wrap(async (o) => { h.memos.length = 0; return h.bridge.apply(o); }), mark }, // 넣는 파일에는 메모가 없다
+    buildPlan,
+    highlights: { get: (id) => h.stored[id] || [], set: (id, marks) => { h.stored[id] = structuredClone(marks); } },
+  });
+  h.begin = () => h.sync.begin({ docId: 'd', target: {}, textHash: hash(), clean: true });
+  h.fix = (i, find, replace, pid) => {
+    h.core.notes.set(pid, memoText({ pid, type: 'replace', find, replace }));
+    return h.edit(i, find, replace, pid);
+  };
+  h.note = (patches, extra) => h.push(patches, { highlight: true, memo: true, ...extra });
+  return h;
+}
+
+test('반영한 곳마다 변경 전·후를 적은 메모를 하나씩 달고, 되돌리면 그 메모만 지운다', async () => {
+  const h = setupMemos(['붉은 사과를 샀다', '배가 있다']);
+  await h.begin();
+  const res = await h.note([h.fix(0, '사과', '귤', 1), h.fix(1, '배', '참외', 2)]);
+  assert.deepEqual([res.highlighted, res.memoed, res.memoMissed], [2, 2, 0]);
+  assert.deepEqual(h.memos.map(([, t]) => t).sort(), ['[AI 반영] 제안 #1\n변경 전: 사과\n변경 후: 귤', '[AI 반영] 제안 #2\n변경 전: 배\n변경 후: 참외']);
+  assert.ok(h.sync.marks.every((m) => !m.place), '메모를 달면 밀리는 표 칸 자리는 적어 두지 않는다');
+  await h.note([{ ...h.edit(0, '귤', '사과', 1), undo: true }]);
+  assert.deepEqual(h.memos.map(([, t]) => t.split('\n')[0]), ['[AI 반영] 제안 #2']);
+  assert.deepEqual(await h.sync.clearMarks({ docId: 'd' }), { cleared: 2, missed: 0 });
+  assert.deepEqual([h.memos, h.sync.marks, h.sync.pending], [[], [], null]);
+  h.same();
+});
+
+test('형광펜과 메모를 따로 끄고 켤 수 있다', async () => {
+  const h = setupMemos(['가 나', '다 라']);
+  await h.begin();
+  const only = await h.note([h.fix(0, '가', '하나', 1)], { highlight: false });
+  assert.deepEqual([only.highlighted, only.memoed, h.sync.marks.length], [0, 1, 1]);
+  const pens = await h.note([h.fix(1, '다', '셋', 2)], { memo: false });
+  assert.deepEqual([pens.highlighted, pens.memoed, h.memos.length], [1, 0, 1]);
+});
+
+test('메모가 달린 글을 다시 고치면 앞 메모의 내용을 새 메모에 이어 적는다', async () => {
+  const h = setupMemos(['공사비 100억원']);
+  await h.begin();
+  await h.note([h.fix(0, '100', '120', 1)]);
+  await h.note([h.fix(0, '120', '130', 2)]);
+  assert.deepEqual(h.memos.map(([, t]) => t), ['[AI 반영] 제안 #1\n변경 전: 100\n변경 후: 120\n[AI 반영] 제안 #2\n변경 전: 120\n변경 후: 130']);
+});
+
+test('본문 전체를 바꾼 뒤 전에 단 메모를 다시 달고, 새 문단에는 메모를 하나만 단다', async () => {
+  const h = setupMemos(['붉은 사과를 샀다', '끝']);
+  await h.begin();
+  await h.note([h.fix(0, '사과', '귤', 1)]);
+  h.core.paragraphs = paras('붉은 귤를 샀다', '새 문단 하나', '새 문단 둘', '끝');
+  h.core.nonText = [5];
+  h.core.owners = [{ pid: 5, ref: '', refs: ['s0/p1', 's0/p2'], before: null }];
+  h.core.notes.set(5, memoText({ pid: 5, type: 'insert', text: '새 문단 하나\n새 문단 둘' }));
+  const res = await h.note([{ nonText: true, pid: 5 }]);
+  assert.deepEqual([res.highlighted, res.memoed], [3, 2]);
+  assert.deepEqual(h.memos.sort(), [
+    ['귤를', '[AI 반영] 제안 #1\n변경 전: 사과\n변경 후: 귤'],
+    ['새 문단 하나', '[AI 반영] 제안 #5\n변경 전: (없음)\n변경 후: 새 문단 하나 새 문단 둘'],
+  ]);
+  h.same();
+});
+
+test('메모 글은 줄바꿈을 없애고 지운 글과 구조 변경도 적는다', () => {
+  assert.equal(memoText({ pid: 3, type: 'replace', find: '가\n나', replace: '' }), '[AI 반영] 제안 #3\n변경 전: 가 나\n변경 후: (삭제)');
+  assert.equal(memoText({ pid: 4, type: 'table_edit', summary: '표 2행 추가' }), '[AI 반영] 제안 #4\n변경 내용: 표 2행 추가');
 });
 
 test('공백만 바뀌면 양옆 어절을 칠한다', () => {

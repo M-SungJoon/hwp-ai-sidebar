@@ -602,6 +602,7 @@
               <button type="button" class="icon-btn icon-btn-toolbar tool-btn search-toggle-btn" id="toggleSearchBtn" aria-label="제안 검색 열기 또는 닫기" aria-expanded="false" aria-controls="proposalSearchWrap" title="제안 검색 (/)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
               </button>
+              <button type="button" class="btn btn-xs tool-btn" id="exportReportBtn" title="모든 제안과 메모를 엑셀 표로 저장합니다. 지금 탭이나 필터와 상관없이 전체를 담습니다">엑셀 저장</button>
               <span class="selection-inline-meta hidden" id="selectionInlineMeta">
                 <strong class="selection-action-count" id="selectionActionCount">0건 선택</strong>
                 <button type="button" class="link-btn selection-clear-link" id="clearSelectedPidsBtn">해제</button>
@@ -628,7 +629,7 @@
         </div>
         <div class="inline-hint connect-hint hidden" id="highlightHint">
           <span id="highlightHintText"></span>
-          <button type="button" class="btn btn-xs btn-secondary" id="clearHighlightsBtn">형광펜 모두 지우기</button>
+          <button type="button" class="btn btn-xs btn-secondary" id="clearHighlightsBtn">모두 지우기</button>
         </div>
         <div id="proposalList" class="proposal-list" role="tabpanel" aria-labelledby="tabPending">
           <div class="empty-state onboarding-state">
@@ -729,6 +730,10 @@
           <label class="checkbox-inline" id="highlightLabel" title="반영하면서 고친 곳을 한글에 형광펜으로 표시합니다. 확인한 뒤 반영 탭에서 지울 수 있습니다. 변경추적을 켜면 표시하지 않습니다">
             <input type="checkbox" id="highlightCheck" checked />
             <span>형광펜 표시</span>
+          </label>
+          <label class="checkbox-inline" id="memoLabel" title="반영하면서 고친 곳에 변경 전·후를 적은 메모를 한글에 붙입니다. 확인한 뒤 반영 탭에서 지울 수 있습니다. 변경추적을 켜면 붙이지 않습니다">
+            <input type="checkbox" id="memoCheck" checked />
+            <span>변경 메모</span>
           </label>
           <button type="button" class="btn btn-xs btn-secondary hidden" id="downloadHwpxBtn" title="수정 반영된 .hwpx 파일을 내려받습니다">.hwpx 저장</button>
         </div>

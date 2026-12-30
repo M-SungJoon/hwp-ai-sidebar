@@ -22,11 +22,11 @@ const missingNonText = (cur, core) => core.nonText.filter((pid) => !cur.nonText.
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
 
 /**
- * @param loadCore  (docId) => { paragraphs, nonText: 반영된 비텍스트 제안 번호[], memoIds, owners: 제안이 만든 문단 }
+ * @param loadCore  (docId) => { paragraphs, nonText: 반영된 비텍스트 제안 번호[], memoIds, owners: 제안이 만든 문단, notes: Map(제안 번호 → 메모 글) }
  * @param bridge    { patch({patches,target,...}), apply({target,...}), docState(target), mark({marks,erase,target}) }
  * @param buildPlan 위치 탐색 계획 함수
  * @param persist   (state|null) => void. 미반영 내용이 있는 동안만 상태를 받고, 없어지면 null 을 받는다
- * @param highlights { get(docId), set(docId, marks) } 형광펜으로 표시한 곳의 기록
+ * @param highlights { get(docId), set(docId, marks) } 형광펜과 메모로 표시한 곳의 기록
  */
 export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {}, highlights = { get: () => [], set() {} }, lateWaitMs = 5000 }) {
   let st = null;
@@ -44,7 +44,7 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
     return { ...core, paragraphs: toParagraphs(core.paragraphs) };
   }
 
-  /** 한글에서 막 불러온 상태를 기준으로 삼는다. found = 불러온 파일에 남아 있던 형광펜 */
+  /** 한글에서 막 불러온 상태를 기준으로 삼는다. found = 불러온 파일에 남아 있던 형광펜과 메모 */
   async function begin({ docId, target, textHash = '', formatHash = '', clean = false, found = [] }) {
     clear();
     const core = await readCore(docId);
@@ -58,9 +58,10 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
       formatHash, // 서식까지 포함한 지문. 큰 문서는 빈 문자열
       clean,
       ops: [],
-      marks: matchFound(found, core.paragraphs, highlights.get(docId)), // 한글에 칠해 둔 형광펜
-      toPaint: [], // 아직 칠하지 않은 형광펜
+      marks: matchFound(found, core.paragraphs, highlights.get(docId)), // 한글에 해 둔 표시(형광펜·메모)
+      toPaint: [], // 아직 하지 않은 표시
       highlight: false,
+      memo: false,
       undone: [], // 이번에 되돌리는 제안
       userEdited: false, // 불러온 뒤 한글에서 직접 고친 내용이 있음
       tracked: false, // 변경추적본을 넣은 상태라 텍스트 비교가 맞지 않음
@@ -97,12 +98,12 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
   }
 
   /** rest = 본문 전체를 바꿔야 해서 보내지 않은 것 { ops, pids, why } */
-  function absorbPatch(cur, items, res, rest = null) {
+  function absorbPatch(cur, items, res, rest = null, { memoNotes, dropped = [] } = {}) {
     const done = [];
     const missed = [];
     items.forEach((it, i) => (res.results?.[i]?.ok ? done : missed).push(it));
     const next = applyItemsToMirror(cur.mirror, done);
-    const { kept, fresh } = marksAfterPatch({ marks: cur.marks, items: done, next, highlight: cur.highlight });
+    const { kept, fresh } = marksAfterPatch({ marks: cur.marks, items: done, next, highlight: cur.highlight, memo: cur.memo, notes: memoNotes, dropped });
     cur.mirror = next;
     cur.marks = kept;
     cur.toPaint = fresh;
@@ -127,7 +128,7 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
   function absorbFull(cur, core, { mode, kind }, res) {
     const pids = new Set([...core.nonText.filter((pid) => !cur.nonText.includes(pid)), ...cur.ops.filter((op) => !op.undo).map((op) => op.pid)]);
     const toPaint = kind === 'tracked' || cur.tracked ? [] : marksAfterFull({
-      marks: cur.marks, mirror: cur.mirror, core, ops: cur.ops, pids, undone: new Set(cur.undone), buildPlan, highlight: cur.highlight,
+      marks: cur.marks, mirror: cur.mirror, core, ops: cur.ops, pids, undone: new Set(cur.undone), buildPlan, highlight: cur.highlight, memo: cur.memo,
     });
     Object.assign(cur, {
       marks: [],
@@ -193,7 +194,7 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
     }
   }
 
-  /** 형광펜을 칠하거나 지운다. 글은 바뀌지 않으므로 실패해도 반영 결과에는 영향이 없다. @returns { done, missed } */
+  /** 형광펜과 메모를 넣거나 지운다. 글은 바뀌지 않으므로 실패해도 반영 결과에는 영향이 없다. @returns { done, missed } */
   async function drawMarks(cur, marks, erase) {
     const missed = await sendMarks(cur, marks, erase);
     const done = marks.filter((m) => !missed.includes(m));
@@ -209,7 +210,11 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
   }
 
   async function sendMarks(cur, marks, erase) {
-    const { planned, missing } = planMarks(cur.mirror, marks, buildPlan);
+    // 지울 메모는 자리가 아니라 적힌 글로 찾는다
+    const byText = erase ? marks.filter((m) => m.memo) : [];
+    const { planned, missing } = planMarks(cur.mirror, marks.filter((m) => !byText.includes(m)), buildPlan);
+    planned.push(...byText.map((mark) => ({ mark, entry: { memo: mark.memo } })));
+    const hasMemo = planned.some((x) => x.entry.memo);
     if (!planned.length) return missing;
     let results = null;
     cur.clean = false; // 형광펜만 바꿔도 한글은 저장하지 않은 문서로 본다
@@ -218,13 +223,20 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
       ({ results } = res);
       if (cur.formatHash && res.formatBefore && res.formatBefore !== cur.formatHash) cur.userEdited = true;
       cur.formatHash = cur.formatHash && res.formatBefore ? res.formatHash || '' : '';
+      if (hasMemo) {
+        if (cur.textHash && res.hashBefore && res.hashBefore !== cur.textHash) cur.userEdited = true;
+        cur.textHash = res.textHash || '';
+      }
     } catch (err) {
       cur.formatHash = ''; // 어디까지 칠했는지 몰라 서식 지문을 기준으로 쓸 수 없다
-      console.error(`[hwp-sync] 형광펜 ${erase ? '지우기' : '표시'} 실패:`, err.message);
+      if (hasMemo) cur.textHash = '';
+      console.error(`[hwp-sync] 형광펜·메모 ${erase ? '지우기' : '표시'} 실패:`, err.message);
       // 시간 초과는 한글이 이어서 처리한다
       if (err.code === 'HWP_TIMEOUT') results = planned.map(() => ({ ok: true }));
     }
     if (!erase) planned.forEach((x, i) => { if (results?.[i]?.place) x.mark.place = results[i].place; });
+    // 메모를 달거나 지우면 표 칸의 번호가 밀려 적어 둔 자리를 믿을 수 없다. 본문(리스트 0) 문단은 그대로다
+    if (hasMemo) for (const m of [...cur.marks, ...marks]) if (m.place && !m.place.startsWith('0/')) delete m.place;
     return [...missing, ...planned.filter((_, i) => !results?.[i]?.ok).map((x) => x.mark)];
   }
 
@@ -239,13 +251,20 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
       cur.marks = [...cur.marks, ...drawn.done];
     }
     highlights.set(cur.docId, cur.marks);
-    return { ...res, highlighted: list.length - missed.length, highlightMissed: missed.length };
+    const count = (marks, memo) => marks.filter((m) => Boolean(m.memo) === memo).length;
+    return {
+      ...res,
+      highlighted: count(list, false) - count(missed, false),
+      highlightMissed: count(missed, false),
+      memoed: count(list, true) - count(missed, true),
+      memoMissed: count(missed, true),
+    };
   }
 
-  /** 표시한 형광펜을 지운다. pids 가 없으면 모두 */
+  /** 표시한 형광펜과 메모를 지운다. pids 가 없으면 모두 */
   async function clearMarks({ docId, pids = null }) {
     const cur = st;
-    if (!cur || cur.docId !== docId) throw fail(`한글에서 불러온 문서가 아니어서 형광펜을 지울 수 없습니다. ${RESYNC}`, 'HWP_NOT_SYNCED');
+    if (!cur || cur.docId !== docId) throw fail(`한글에서 불러온 문서가 아니어서 표시를 지울 수 없습니다. ${RESYNC}`, 'HWP_NOT_SYNCED');
     if (cur.inFlight) await settle(cur);
     const targets = cur.marks.filter((m) => !pids || pids.includes(m.pid));
     const { missed } = await drawMarks(cur, targets, true);
@@ -254,9 +273,10 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
     return { cleared: targets.length - missed.length, missed: missed.length };
   }
 
-  async function sendPatches(cur, items, backup, rest) {
-    // 되돌리거나 다시 고칠 글의 형광펜은 먼저 지운다. 나중에 지우면 넓혀 칠한 옆 글자에 남는다
-    const drop = marksToDrop(cur.marks, items, new Set(cur.undone));
+  async function sendPatches(cur, items, backup, notes, rest) {
+    // 되돌리거나 다시 고칠 글의 표시는 먼저 지운다. 나중에 지우면 넓혀 칠한 옆 글자에 남는다
+    const undone = new Set(cur.undone);
+    const drop = marksToDrop(cur.marks, items, undone);
     if (drop.length) {
       await drawMarks(cur, drop, true);
       cur.marks = cur.marks.filter((m) => !drop.includes(m));
@@ -266,7 +286,7 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
       target: cur.target,
       expectedTextHash: cur.textHash,
       patches: items.map(({ ops, index, pos, ref, ...item }) => item),
-    }), (r) => absorbPatch(cur, items, r, rest)));
+    }), (r) => absorbPatch(cur, items, r, rest, { memoNotes: notes, dropped: drop.filter((m) => !undone.has(m.pid)) })));
   }
 
   /** 본문 전체를 바꿀 수 없을 때: 글자만 바꿔 넣을 수 있는 수정은 보내고, 나머지만 남겨 어느 제안인지 알린다 */
@@ -275,7 +295,7 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
     const why = cur.userEdited ? `${EDITED} ${RESYNC}` : '본문 전체를 바꿔야 하는 수정은 넣지 않았습니다.';
     if (!items.length) throw fail(why, cur.userEdited ? 'HWP_EDITED' : 'HWP_TEXT_ONLY');
     const rest = { ops: left, pids: missingNonText(cur, core), why };
-    const res = await sendPatches(cur, items, backup, rest);
+    const res = await sendPatches(cur, items, backup, core.notes, rest);
     if (!res.appliedCount) throw fail(`한글에서 위치를 정확히 확인하지 못해 ${res.failedCount}곳을 바꾸지 않았습니다.`, 'HWP_NOT_FOUND');
     return res;
   }
@@ -285,12 +305,14 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
    * @param allowOverwrite 서식 변경 여부를 확인할 수 없어도 본문 전체를 바꾸는 데 사용자가 동의함
    * @param textOnly 본문 전체는 바꾸지 않고 글자만 바꿔 넣을 수 있는 수정만 보냄(사용자가 전체 교체를 거절함)
    * @param highlight 고친 곳을 형광펜으로 표시
+   * @param memo 고친 곳에 변경 전·후를 적은 메모를 붙임
    * @param prepareFull () => 전체 반영에 필요한 옵션 { inPath, locate }
    */
-  async function push({ docId, patches = [], mode = 'replace', kind = 'working', backup = {}, allowOverwrite = false, textOnly = false, highlight = false, prepareFull }) {
+  async function push({ docId, patches = [], mode = 'replace', kind = 'working', backup = {}, allowOverwrite = false, textOnly = false, highlight = false, memo = false, prepareFull }) {
     const cur = st;
     if (!cur || cur.docId !== docId) throw fail(`한글에서 불러온 문서가 아니어서 반영할 수 없습니다. ${RESYNC}`, 'HWP_NOT_SYNCED');
     cur.highlight = highlight && kind !== 'tracked';
+    cur.memo = memo && kind !== 'tracked';
     cur.undone = patches.filter((p) => p?.undo && p.pid != null).map((p) => Number(p.pid));
     for (const p of patches) {
       if (!p || p.nonText || !p.ref || typeof p.find !== 'string' || typeof p.replace !== 'string') continue;
@@ -335,7 +357,7 @@ export function createHwpSync({ loadCore, bridge, buildPlan, persist = () => {},
         cur.pending = null;
         return { ok: true, mode: 'patch-text', appliedCount: 0, failedCount: 0 };
       }
-      const res = await sendPatches(cur, items, backup);
+      const res = await sendPatches(cur, items, backup, core.notes);
       if (!res.appliedCount) throw fail(`한글에서 위치를 정확히 확인하지 못해 ${res.failedCount}곳을 바꾸지 않았습니다.`, 'HWP_NOT_FOUND');
       return res;
     } catch (err) {

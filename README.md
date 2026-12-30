@@ -135,7 +135,7 @@ https://github.com/M-SungJoon/hwp-ai-sidebar 의 "한글 AI 검토 사이드바"
 - **`scripts/hwp-bridge-worker.ps1`** (`src/hwp-bridge.mjs`): Windows ROT(`!HwpObject.*`)로 실행 중인 모든 버전의 한글 창에 연결해 문서 스냅샷 추출(`.hwpx` 직접 복사 / `.hwp` 백그라운드 변환 / 미저장 문서 블록 내보내기), 텍스트 위치 점프(`RepeatFind`), 자동 백업 후 선택 반영본 적용을 수행합니다.
 - **`scripts/hwp-dock.ps1`** (`src/launcher.mjs`): Microsoft Edge(또는 Chrome) 앱 창으로 사이드바를 띄우고 활성 한글 창 옆에 자동 도킹합니다.
 - **`src/gateway.mjs`**: `hwpx-cowork` 코어 서버 + AI 실행기 워커 + 한글 COM 브리지 + 업데이트 관리자를 묶는 로컬 게이트웨이(`127.0.0.1:18787`).
-  - `src/core-server.mjs`(코어 실행·설정), `src/settings.mjs`(설정 파일), `src/locate-plan.mjs`(한글 위치 계산), `src/review-prompt.mjs`(검토 지시문), `src/attachments.mjs`(참고 자료 폴더), `src/hwp-sync.mjs`(한글 반영 순서), `src/highlights.mjs`(고친 곳 형광펜), `src/storage.mjs`(저장 공간)로 나뉩니다.
+  - `src/core-server.mjs`(코어 실행·설정), `src/settings.mjs`(설정 파일), `src/locate-plan.mjs`(한글 위치 계산), `src/review-prompt.mjs`(검토 지시문), `src/attachments.mjs`(참고 자료 폴더), `src/hwp-sync.mjs`(한글 반영 순서), `src/highlights.mjs`(고친 곳 형광펜·메모), `src/export-report.mjs`(엑셀 내보내기), `src/storage.mjs`(저장 공간)로 나뉩니다.
   - 다중파일 모드: `src/multi-review.mjs`(연결·검토·반영), `src/multi-files.mjs`(폴더 목록과 경로 확인), `src/multi-hangul.mjs`(HWP 변환·고치기, 열린 창, 위치 보기), `src/multi-worker.mjs`(파일을 여는 별도 작업자), `src/multi-units.mjs`(위치·인용 확인), `src/ai-oneshot.mjs`(도구 없는 AI 실행). 화면은 `ui/multi.js`입니다.
 - **`src/powershell.mjs`**: 위 스크립트를 실행하는 공통 방식(`RemoteSigned`, 빈 콘솔 창은 띄우지 않음).
 - **`src/launcher.mjs`**: 시작·종료와 오류 안내. 기록은 `data/logs/sidebar.log`에 남고(`src/logger.mjs`), 설정의 **로그 폴더 열기**로 볼 수 있습니다.
@@ -154,7 +154,8 @@ https://github.com/M-SungJoon/hwp-ai-sidebar 의 "한글 AI 검토 사이드바"
 ## 주의사항
 
 - **실행 권한 일치**: 한글이 일반 권한으로 실행 중이면 사이드바도 일반 권한으로, 관리자 권한이면 관리자 권한으로 실행해야 ROT 연동이 정상 동작합니다.
-- **고친 곳 형광펜 표시**: 하단 **형광펜 표시**를 켜 두면(기본값) 반영한 글을 한글에 노란 형광펜으로 표시합니다. 확인한 뒤 **반영** 탭에서 제안별 **형광펜 지우기** 또는 **형광펜 모두 지우기**로 지웁니다. 지우지 않고 저장하면 형광펜도 문서에 남습니다. 변경추적을 켠 반영에는 표시하지 않습니다.
+- **고친 곳 형광펜·메모 표시**: 하단 **형광펜 표시**를 켜 두면(기본값) 반영한 글을 한글에 노란 형광펜으로 표시하고, **변경 메모**를 켜 두면(기본값) 그 자리에 변경 전·후를 적은 메모를 붙입니다. 확인한 뒤 **반영** 탭에서 제안별 **표시 지우기** 또는 **모두 지우기**로 형광펜과 메모를 함께 지웁니다. 직접 쓴 메모는 지우지 않습니다. 지우지 않고 저장하면 형광펜과 메모도 문서에 남습니다. 문단을 통째로 지운 제안은 표시할 자리가 없어 붙이지 않습니다. 변경추적을 켠 반영에는 표시하지 않습니다.
+- **검토 결과 엑셀 저장**: 제안 목록 위 **엑셀 저장**을 누르면 모든 제안을 번호·상태·유형·위치·변경 전·변경 후·사유 표로 정리한 `.xlsx`를 내려받습니다. 다중파일 모드 결과에도 같은 버튼이 있습니다.
 - **`.hwp`(구형 바이너리) 문서 반영**:
   - `본문 교체` 모드는 현재 열린 한글 창 본문에 반영하며(`Ctrl+Z` 가능), `파일 다시 열기` 모드는 원본 `.hwp`를 보존하고 옆에 `_AI반영_*.hwpx` 파일로 저장해 엽니다.
 - **내부/개인 업무용**: 한컴오피스 COM 오토메이션을 사용하므로 외부 상용 재배포 시 한컴 라이선스 확인이 필요합니다.

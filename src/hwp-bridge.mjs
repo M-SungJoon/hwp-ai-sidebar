@@ -278,11 +278,11 @@ export async function patchTextInHwp({
   return runBridge('patch-text', opts, Math.min(240_000, 60_000 + patches.length * 500));
 }
 
-/** 고친 곳에 형광펜을 칠하거나(erase=false) 지운다. 글은 바꾸지 않는다 */
+/** 고친 곳에 형광펜을 칠하고 메모를 달거나(erase=false) 지운다. 글은 바꾸지 않는다. memo 가 있는 항목은 메모, 없는 항목은 형광펜이다 */
 export async function markInHwp({ marks = [], erase = false, target }) {
   const opts = { ...targetOpts(target), marks: JSON.stringify(marks), color: HIGHLIGHT_COLOR };
   if (erase) opts.erase = 'true';
-  return runBridge('mark', opts, Math.min(240_000, 30_000 + marks.length * 500));
+  return runBridge('mark', opts, Math.min(480_000, 30_000 + marks.length * 500 + marks.filter((m) => m.memo).length * 500));
 }
 
 export async function locateTextInHwp({

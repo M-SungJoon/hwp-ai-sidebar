@@ -498,6 +498,7 @@ export function createMultiView({ api, showAlert, showInlineConfirm, dismissConf
         <div class="multi-select-row multi-navigation">
           <label class="checkbox-inline"><input type="checkbox" id="multiPending" data-key="pending" ${pendingOnly ? 'checked' : ''} /><span>미확인만 보기 (${remaining.length}건)</span></label>
           <button type="button" class="btn btn-xs btn-secondary" data-act="next" data-key="next" ${remaining.length ? '' : 'disabled'}>다음 미확인</button>
+          <button type="button" class="btn btn-xs btn-secondary" data-act="export" data-key="export" title="종류나 미확인 보기와 상관없이 전체 결과를 엑셀 표로 저장합니다">엑셀 저장</button>
         </div>
         <p class="hint">${running() ? '새 검토가 끝날 때까지 이전 결과의 완료 표시를 바꿀 수 없습니다.' : '각 원문을 모두 확인한 뒤 ‘항목 검토 완료’를 체크해 주세요. 파일에 반영해도 자동으로 체크되지 않습니다.'}</p>
         ${shown.map((f) => `
@@ -768,6 +769,7 @@ export function createMultiView({ api, showAlert, showInlineConfirm, dismissConf
     else if (d.act === 'close-edit') closeEditor();
     else if (d.act === 'discard-edit') closeEditor(true);
     else if (d.act === 'next') nextPending();
+    else if (d.act === 'export') window.location.href = '/api/sidebar/multi/report';
     else if (d.act === 'previous') {
       previousOpen = !previousOpen;
       editing = null;
