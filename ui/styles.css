@@ -2949,6 +2949,289 @@ textarea#instructionInput::placeholder {
 }
 
 /* Windows High Contrast / Forced Colors */
+/* 다중파일 모드 */
+.mode-toggle {
+  display: flex;
+  margin-bottom: 8px;
+}
+
+.mode-toggle .scope-btn {
+  flex: 1;
+}
+
+.app:not([data-mode="multi"]) #multiMain,
+.app[data-mode="multi"] :is(.doc-bar, #hwpPendingRow, #hwpInstanceRow, #docMismatchBanner, #hwpRetryBanner, #syncOptionsRow, #reviewsBtn, #mainScroll, .footer) {
+  display: none;
+}
+
+.app[data-mode="multi"] .mode-toggle {
+  margin-bottom: 0;
+}
+
+/* 화면 밖 글자(.sr-only)가 이 안에 머물게 한다. 없으면 창 전체가 밀려 머리글이 가려진다 */
+#multiMain {
+  position: relative;
+}
+
+#multiMain :is(h2, h3) {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+#multiMain h3 {
+  margin-bottom: 4px;
+}
+
+#multiMain p.hint {
+  margin: 0 0 8px;
+}
+
+#multiMain ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.multi-summary,
+.multi-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.multi-summary {
+  margin-bottom: 6px;
+}
+
+.multi-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.multi-instruction {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.multi-root {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+#multiMain .multi-file-list {
+  margin-bottom: 8px;
+}
+
+.multi-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.75rem;
+}
+
+.multi-ext {
+  flex-shrink: 0;
+  min-width: 38px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.multi-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.multi-file-state {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.multi-file-error {
+  flex-basis: 100%;
+  color: var(--danger-ink);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.multi-pick-list {
+  max-height: 44vh;
+  margin-bottom: 6px;
+}
+
+.multi-pick {
+  flex-wrap: wrap;
+  min-height: 26px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.multi-pick.is-off {
+  cursor: default;
+}
+
+.multi-pick.is-off .multi-file-error {
+  color: var(--muted);
+}
+
+.multi-pick-list .tree-dir {
+  overflow-wrap: anywhere;
+}
+
+#multiPickerHint:not(:empty) {
+  margin-bottom: 6px;
+}
+
+.multi-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.multi-running [role="status"] {
+  flex: 1;
+}
+
+.multi-elapsed {
+  font-variant-numeric: tabular-nums;
+}
+
+.multi-failed {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  white-space: pre-line;
+}
+
+.multi-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.multi-results:empty {
+  display: none;
+}
+
+.multi-results > :is(.multi-summary, p.hint, .multi-notes),
+#multiMain .multi-results > p.hint {
+  margin: 0;
+}
+
+#multiMain .multi-notes {
+  padding: 6px 9px;
+}
+
+.multi-notes li + li {
+  margin-top: 3px;
+}
+
+.multi-filter .scope-btn {
+  flex: 1 1 auto;
+}
+
+#multiMain .proposal-reason {
+  margin-top: 0;
+}
+
+.multi-card.is-done {
+  background: var(--rejected-bg);
+  border-color: var(--rejected-border);
+}
+
+.multi-evidence {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.multi-evidence + .multi-evidence {
+  margin-top: 8px;
+}
+
+.multi-source {
+  margin-bottom: 4px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.multi-source strong {
+  margin-right: 6px;
+  color: var(--text);
+}
+
+.multi-quote {
+  margin-bottom: 6px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  line-height: 1.58;
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.multi-mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-weight: 700;
+}
+
+.multi-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.multi-applied {
+  color: var(--success-ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.multi-edit label {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.multi-edit .btn-row {
+  margin: 6px 0;
+}
+
 @media (forced-colors: active) {
   :where(button, a, input, select, textarea, [tabindex]):focus-visible {
     outline: 2px solid Highlight;
@@ -2978,7 +3261,7 @@ textarea#instructionInput::placeholder {
     border-color: Highlight !important;
   }
 
-  .diff-mark-del, .diff-mark-ins {
+  .diff-mark-del, .diff-mark-ins, .multi-mark {
     forced-color-adjust: none;
     background: Mark;
     color: MarkText;

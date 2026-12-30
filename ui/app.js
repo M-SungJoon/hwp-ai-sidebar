@@ -1,4 +1,5 @@
 import { classifyProposalCategory } from './proposal-category.js';
+import { createMultiView } from './multi.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -308,7 +309,7 @@ function hideAlert() {
 
 function hideAllInlineConfirms() {
   pendingConfirm = null;
-  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar', 'cancelReqConfirm', 'transferConfirm', 'allowShellConfirm', 'storageConfirm', 'reviewOpenConfirm']) {
+  for (const id of ['bulkConfirmBar', 'attachConfirmBar', 'codexStopConfirm', 'presetConflictBar', 'cancelReqConfirm', 'transferConfirm', 'allowShellConfirm', 'storageConfirm', 'reviewOpenConfirm', 'multiConfirm']) {
     const el = $(id);
     if (el) {
       el.classList.add('hidden');
@@ -816,6 +817,7 @@ function renderComposerCollapse() {
 
 function renderHeader() {
   keepListPosition(drawHeader);
+  if (isMultiMode()) multiView.render();
 }
 
 function drawHeader() {
@@ -5868,6 +5870,12 @@ document.addEventListener('keydown', (e) => {
       closeInlineConfirm();
       return;
     }
+    if (isMultiMode()) {
+      const drawer = document.querySelector('.drawer:not(.hidden)');
+      if (drawer) setDrawerOpen(drawer.id, false);
+      else multiView.closeTop();
+      return;
+    }
     if (state.editingProposal) {
       discardCurrentDraft();
       renderProposals();
@@ -5903,6 +5911,9 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
+
+  // 탐색 단축키는 단일파일 모드의 제안 카드용이다
+  if (isMultiMode()) return;
 
   // 입력 필드·조합 중·수정 키 조합 시 탐색 단축키 무시
   const tag = (e.target?.tagName || '').toLowerCase();
@@ -5946,6 +5957,43 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ───────── 단일파일 / 다중파일 모드 ─────────
+const MODE_KEY = 'hwp_ai_sidebar_mode';
+const isMultiMode = () => $('app').dataset.mode === 'multi';
+const multiView = createMultiView({
+  api,
+  showAlert,
+  showInlineConfirm,
+  escapeHtml,
+  fmtSize,
+  fmtElapsed,
+  renderDiff: renderStackedDiffHtml,
+  isActive: isMultiMode,
+  getAi() {
+    const id = getActiveProviderId();
+    const { model, effort } = getSavedProfile(id);
+    return { id, model, effort, label: getProviderInfo(id).shortLabel };
+  },
+});
+
+function setMode(mode) {
+  if (pendingConfirm) hideAllInlineConfirms();
+  // 저장된 검토와 예외 규칙은 단일파일 모드의 문서에 딸린 창이다
+  for (const id of ['reviewsDrawer', 'exceptionsDrawer']) if (!$(id).classList.contains('hidden')) setDrawerOpen(id, false);
+  $('app').dataset.mode = mode;
+  for (const btn of $('modeToggle').children) {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+    btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
+  }
+  try { localStorage.setItem(MODE_KEY, mode); } catch {}
+  if (mode === 'multi') multiView.refresh();
+}
+
+$('modeToggle').addEventListener('click', (e) => {
+  const { mode } = e.target.closest('.scope-btn')?.dataset || {};
+  if (mode && mode !== $('app').dataset.mode) setMode(mode);
+});
+
 // 초기 로드 + 직렬화된 가시성 기반 2초 폴링
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
@@ -5953,8 +6001,10 @@ document.addEventListener('visibilitychange', () => {
     pollTimer = null;
   } else {
     pollState({ background: true });
+    if (isMultiMode()) multiView.refresh();
   }
 });
 loadPrefs();
+if (localStorage.getItem(MODE_KEY) === 'multi') setMode('multi');
 renderFocusScopeUI();
 pollState();

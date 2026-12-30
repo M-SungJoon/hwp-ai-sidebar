@@ -19,12 +19,13 @@ const SKIP_DIR_NAMES = new Set([
 
 const PICK_PATH_PS1 = path.join(ROOT, 'scripts', 'pick-path.ps1');
 
-export function pickLocalPath(initialDir = '') {
+/** 탐색기로 폴더나 파일을 고른다. folder = 폴더만 */
+export function pickLocalPath(initialDir = '', { folder = false } = {}) {
   return new Promise((resolve, reject) => {
     if (!fs.existsSync(PICK_PATH_PS1)) {
       return reject(new Error('scripts/pick-path.ps1 파일이 없습니다.'));
     }
-    const args = [];
+    const args = folder ? ['-FolderOnly'] : [];
     if (initialDir && fs.existsSync(initialDir)) {
       args.push('-InitialDir', initialDir);
     }

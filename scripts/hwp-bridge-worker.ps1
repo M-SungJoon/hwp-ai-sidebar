@@ -218,6 +218,7 @@ namespace HwpAiSidebar
                 case "status": return CmdStatus();
                 case "doc-state": return CmdDocState(opts);
                 case "open-file": return CmdOpenFile(opts);
+                case "convert": return CmdConvert(opts);
                 case "snapshot": return CmdSnapshot(opts);
                 case "apply": return CmdApply(opts);
                 case "patch-text": return CmdPatchText(opts);
@@ -582,6 +583,32 @@ namespace HwpAiSidebar
             return new Dictionary<string, object> { { "ok", true } };
         }
 
+        // 한 창에 탭으로 열어 둔 문서까지 모두. 읽지 못한 문서가 있으면 빈 칸을 넣는다
+        private static List<string> OpenDocPaths(dynamic hwp)
+        {
+            var paths = new List<string>();
+            object docs = null;
+            try
+            {
+                docs = hwp.XHwpDocuments;
+                int count = Convert.ToInt32(((dynamic)docs).Count);
+                for (int i = 0; i < count; i++)
+                {
+                    object doc = null;
+                    try
+                    {
+                        doc = ((dynamic)docs).Item(i);
+                        paths.Add(SafeStr(() => ((dynamic)doc).FullName));
+                    }
+                    catch { paths.Add(""); }
+                    finally { ReleaseCom(doc); }
+                }
+            }
+            catch { }
+            finally { ReleaseCom(docs); }
+            return paths;
+        }
+
         private static Dictionary<string, object> CmdStatus()
         {
             string modPath;
@@ -592,7 +619,9 @@ namespace HwpAiSidebar
             {
                 foreach (var item in running)
                 {
-                    list.Add(DescribeInstance(item));
+                    var info = DescribeInstance(item);
+                    info["openPaths"] = OpenDocPaths(item.Hwp);
+                    list.Add(info);
                 }
             }
             finally
@@ -831,6 +860,12 @@ namespace HwpAiSidebar
                 try { bg.Quit(); } catch { }
                 ReleaseCom(bg);
             }
+        }
+
+        private static Dictionary<string, object> CmdConvert(Dictionary<string, string> opts)
+        {
+            ConvertHwpToHwpxHidden(Path.GetFullPath(Opt(opts, "path")), Path.GetFullPath(Opt(opts, "out")));
+            return new Dictionary<string, object> { { "ok", true } };
         }
 
         private static void SaveBlockAsHwpx(dynamic hwp, string outHwpxPath)

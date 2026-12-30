@@ -192,6 +192,11 @@ export async function openFileInHwp(filePath) {
   return runBridge('open-file', { path: filePath }, 15_000);
 }
 
+/** 창을 띄우지 않은 별도 한글로 HWP 사본을 HWPX 로 바꾼다. 사용자가 연 창은 건드리지 않는다. 한글을 처음 켤 때는 오래 걸린다 */
+export async function convertHwpFile({ inPath, outPath }) {
+  return runBridge('convert', { path: inPath, out: outPath }, 150_000);
+}
+
 export async function getHwpDocState(target) {
   return runBridge('doc-state', targetOpts(target), 30_000);
 }

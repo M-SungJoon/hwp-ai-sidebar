@@ -15,6 +15,7 @@ import {
   getHwpSelection,
   getHwpDocState,
   openFileInHwp,
+  convertHwpFile,
   registerSecurityModule,
   stopHwpBridge,
 } from './hwp-bridge.mjs';
@@ -26,6 +27,8 @@ import { createReviewIndex, isSameSource } from './reviews.mjs';
 import { readDockState, writeDockState, readExceptions, writeExceptions, readAiSettings, writeAiSettings } from './settings.mjs';
 import { buildFocusScopePromptBlock, formatExceptionsPromptBlock } from './review-prompt.mjs';
 import { cleanSelText, cpLen, matchSelectionToTarget, buildLocatePlanFromParagraphs } from './locate-plan.mjs';
+import { askAi } from './ai-oneshot.mjs';
+import { createMultiReview } from './multi-review.mjs';
 import { ATTACH_EXT_SET, pickLocalPath, buildFolderTree, collectFilesRecursive, formatNestedAttachmentName } from './attachments.mjs';
 import {
   CodexWorkerManager,
@@ -52,6 +55,7 @@ import {
   HIGHLIGHTS_PATH,
   REVIEW_INDEX_PATH,
   AI_SETTINGS_PATH,
+  MULTI_REVIEW_PATH,
   ensureDataDirs,
 } from './app-paths.mjs';
 import { UpdateManager, cleanupOldUpdateFiles } from './updater.mjs';
@@ -63,7 +67,7 @@ const OPEN_WAIT_MS = 45_000;
 
 ensureDataDirs();
 
-export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT, onRequestShutdown = null } = {}) {
+export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT, onRequestShutdown = null, askMultiAi = askAi } = {}) {
   ensureDataDirs();
   cleanupOldUpdateFiles();
   const cfg = ensureConfig();
@@ -330,7 +334,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   const wrap = (fn) => (req, res) =>
     Promise.resolve(fn(req, res)).catch((err) => {
       if (!(err.status < 500)) console.error(`[api] ${req.method} ${req.path} 실패${err.code ? ` (${err.code})` : ''}: ${err.message || err}`);
-      res.status(err.status || 500).json({ ok: false, error: err.message || String(err), ...(err.code ? { code: err.code } : {}) });
+      res.status(err.status || 500).json({ ok: false, error: err.message || String(err), ...(err.code ? { code: err.code } : {}), ...(err.payload || {}) });
     });
 
   app.get('/api/sidebar/health', (req, res) => {
@@ -370,6 +374,16 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
         },
       };
     });
+  }
+
+  /** 모델별 허용 추론 강도(예: Antigravity 슬러그 고정 강도)와 충돌하지 않도록 자동 보정 */
+  async function fitEffort(provider, model, effort) {
+    const clean = sanitizeEffort(provider, effort, { allowEmpty: true });
+    if (!model || !clean) return clean;
+    const providers = await fetchAiProvidersCatalog();
+    const mInfo = providers.find((p) => p.id === provider)?.models?.find((m) => m.id === model);
+    if (!Array.isArray(mInfo?.efforts) || !mInfo.efforts.length || mInfo.efforts.includes(clean)) return clean;
+    return mInfo.defaultEffort && mInfo.efforts.includes(mInfo.defaultEffort) ? mInfo.defaultEffort : mInfo.efforts[0];
   }
 
   app.get('/api/sidebar/state', wrap(async (req, res) => {
@@ -693,19 +707,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       writeAiSettings({ transferAck: { [activeProvider]: new Date().toISOString() } });
     }
     const cleanModel = String(model || '').trim();
-    let cleanEffort = sanitizeEffort(activeProvider, effort, { allowEmpty: true });
-
-    // 모델별 허용 추론 강도(예: Antigravity 슬러그 고정 강도)와 충돌하지 않도록 자동 보정
-    if (cleanModel && cleanEffort) {
-      const providers = await fetchAiProvidersCatalog();
-      const pInfo = providers.find((p) => p.id === activeProvider);
-      const mInfo = pInfo?.models?.find((m) => m.id === cleanModel);
-      if (Array.isArray(mInfo?.efforts) && mInfo.efforts.length && !mInfo.efforts.includes(cleanEffort)) {
-        cleanEffort = mInfo.defaultEffort && mInfo.efforts.includes(mInfo.defaultEffort)
-          ? mInfo.defaultEffort
-          : mInfo.efforts[0];
-      }
-    }
+    const cleanEffort = await fitEffort(activeProvider, cleanModel, effort);
     const cleanSelected = cleanSelText(selectedText).trim();
     const hasExplicitTarget = Boolean(target && target.ref);
     const cleanAids = Array.isArray(attachments)
@@ -892,7 +894,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       const parent = path.dirname(session.sourcePath);
       if (fs.existsSync(parent)) initialDir = parent;
     }
-    const picked = await pickLocalPath(initialDir);
+    const picked = await pickLocalPath(initialDir, { folder: req.body?.folder === true });
     res.json({ ok: true, ...picked });
   }));
 
@@ -1623,6 +1625,62 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     }
   });
 
+  // 다중파일 모드: 폴더에서 고른 파일들을 서로 대조한다. 단일파일 모드의 문서 연결과는 따로 움직인다
+  const multi = createMultiReview({
+    stateFile: MULTI_REVIEW_PATH,
+    backupDir: BACKUP_DIR,
+    askAi: askMultiAi,
+    companyOf: (provider) => getProviderMeta(provider).company,
+    async convertHwp(bytes) {
+      const base = path.join(SNAPSHOT_DIR, `multi_${crypto.randomUUID()}`);
+      const [inPath, outPath] = [`${base}.hwp`, `${base}.hwpx`];
+      const clean = () => { for (const p of [inPath, outPath]) fs.rm(p, { force: true }, () => {}); };
+      try {
+        await fs.promises.writeFile(inPath, bytes);
+        await convertHwpFile({ inPath, outPath });
+        return await fs.promises.readFile(outPath);
+      } catch (err) {
+        err.late?.then(clean, clean); // 시간이 지나 뒤늦게 끝나면 그때 생긴 파일도 지운다
+        throw err;
+      } finally {
+        clean();
+      }
+    },
+    exceptions: () => formatExceptionsPromptBlock(readExceptions()),
+    async openInHangul() {
+      const { instances = [], processWindows = [] } = await getHwpStatus();
+      const known = new Set(instances.filter((i) => i.docPath).map((i) => Number(i.hwnd)));
+      return {
+        paths: instances.flatMap((i) => [i.docPath, ...(i.openPaths || [])]),
+        titles: processWindows.filter((w) => !known.has(Number(w.hwnd))).map((w) => String(w.title || '')),
+      };
+    },
+  });
+  app.get('/api/sidebar/multi', (req, res) => res.json({ ok: true, multi: multi.view() }));
+  app.post('/api/sidebar/multi/scan', wrap(async (req, res) => res.json({ ok: true, folder: await multi.scan(req.body?.path) })));
+  app.post('/api/sidebar/multi/link', wrap(async (req, res) => res.json({ ok: true, multi: multi.link(req.body?.root, req.body?.files) })));
+  app.post('/api/sidebar/multi/review', wrap(async (req, res) => {
+    const provider = normalizeProvider(req.body?.provider || codex.provider);
+    const model = String(req.body?.model || '').trim();
+    const view = await multi.start({
+      provider,
+      model,
+      effort: await fitEffort(provider, model, req.body?.effort),
+      cliPath: readAiSettings().profiles[provider]?.cliPath || '',
+      instruction: req.body?.instruction,
+      acknowledge: req.body?.acknowledge,
+    });
+    res.json({ ok: true, multi: view });
+  }));
+  app.post('/api/sidebar/multi/cancel', wrap(async (req, res) => res.json({ ok: true, multi: multi.cancel() })));
+  app.post('/api/sidebar/multi/dismiss', wrap(async (req, res) => res.json({ ok: true, multi: multi.dismissRun() })));
+  app.post('/api/sidebar/multi/done', wrap(async (req, res) => res.json({ ok: true, multi: multi.setDone(req.body || {}) })));
+  app.post('/api/sidebar/multi/fix', wrap(async (req, res) => {
+    const { backupPath, view } = await multi.fix(req.body || {});
+    res.json({ ok: true, backupPath, multi: view });
+  }));
+  app.post('/api/sidebar/multi/undo', wrap(async (req, res) => res.json({ ok: true, multi: (await multi.undo(req.body || {})).view })));
+
   const server = http.createServer(app);
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -1636,6 +1694,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
 
   async function shutdown() {
     coreState.shuttingDown = true;
+    await multi.stop();
     await codex.stop();
     await stopHwpBridge();
     try { coreState.child?.kill(); } catch {}

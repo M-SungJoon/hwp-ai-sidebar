@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app">
+  <div class="app" id="app" data-mode="single">
     <!-- 상단 헤더 -->
     <header class="header">
       <div class="header-top">
@@ -51,6 +51,12 @@
         </div>
       </div>
 
+      <!-- 단일파일 / 다중파일 모드 전환 -->
+      <div class="scope-toggle mode-toggle" id="modeToggle" role="group" aria-label="검토 모드">
+        <button type="button" class="scope-btn active" data-mode="single" aria-pressed="true" title="한글에 열린 문서 하나를 검토하고 반영합니다">단일파일</button>
+        <button type="button" class="scope-btn" data-mode="multi" aria-pressed="false" title="폴더의 여러 파일이 서로 맞는지 대조합니다">다중파일</button>
+      </div>
+
       <!-- 도움말 드로어 (상단 아이콘 바로 하단) -->
       <section class="drawer header-drawer hidden" id="helpDrawer" tabindex="-1" aria-label="사용 안내 및 백업 도움말">
         <div class="drawer-header">
@@ -67,6 +73,10 @@
           <div class="help-item">
             <div class="setting-title">원본 자동 백업 및 복구</div>
             <p class="help-text">한글에 처음 반영하기 직전, 원본 파일이 백업 폴더(<code>⚙ 설정 → 백업 폴더 열기</code>)에 날짜·시각과 함께 자동 복사됩니다. 문제가 생기면 백업 파일을 한글에서 다시 열어 복구할 수 있습니다.</p>
+          </div>
+          <div class="help-item">
+            <div class="setting-title">다중파일 모드</div>
+            <p class="help-text">폴더에서 파일을 골라 연결하면 사업명·수치·날짜·용어가 서로 다른 곳과 각 파일 안의 오류를 찾습니다. 저장된 파일을 읽으므로 한글에서 고치는 중이면 먼저 저장해 주세요. HWP 파일은 설치된 한글로 변환해 읽으므로 조금 더 걸립니다. HWPX 파일은 결과에서 바로 고칠 수 있고, 한글에 열려 있으면 닫은 뒤 반영합니다.</p>
           </div>
           <div class="help-item">
             <div class="setting-title">한글 연결이 안 되거나 보안 팝업이 뜰 때</div>
@@ -641,6 +651,46 @@
 
     <!-- 상태 전환 전용 스크린리더 알림 영역 -->
     <div id="statusAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- 다중파일 모드 (ui/multi.js) -->
+    <main class="main" id="multiMain" aria-label="다중파일 검토">
+      <section class="card" aria-labelledby="multiFilesTitle">
+        <div class="multi-summary">
+          <h2 id="multiFilesTitle">대조할 파일</h2>
+          <span class="hint" id="multiFileCount" role="status"></span>
+        </div>
+        <div id="multiFolderRow">
+          <p class="hint">탐색기에서 폴더를 고른 뒤, 그 안에서 서로 대조할 파일을 고르세요. 한글·PDF·워드·엑셀·파워포인트·텍스트 파일을 지원합니다.</p>
+          <button type="button" class="btn btn-sm btn-primary" id="multiBrowseBtn">폴더 선택</button>
+        </div>
+        <div class="multi-picker hidden" id="multiPicker">
+          <div class="multi-root" id="multiPickerRoot"></div>
+          <div class="form-row">
+            <label class="sr-only" for="multiPickerQuery">파일 이름 찾기</label>
+            <input type="text" id="multiPickerQuery" placeholder="파일 이름 찾기" autocomplete="off" />
+            <button type="button" class="btn btn-xs btn-secondary" id="multiPickAllBtn">모두 선택</button>
+          </div>
+          <div class="tree-scroll multi-pick-list" id="multiPickerList" role="group" aria-label="폴더 안의 파일"></div>
+          <div class="hint" id="multiPickerHint" role="status"></div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm btn-primary" id="multiLinkBtn">연결</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="multiPickerCancelBtn">취소</button>
+          </div>
+        </div>
+        <div id="multiFiles"></div>
+      </section>
+      <section class="card" id="multiReviewCard" aria-label="검토 요청">
+        <label class="multi-label" for="multiInstruction">특히 볼 것 (선택)</label>
+        <textarea id="multiInstruction" class="multi-instruction" rows="2" maxlength="2000" placeholder="예: 총사업비와 공사 기간을 중점으로 봐 주세요"></textarea>
+        <div class="multi-run-row">
+          <span class="hint" id="multiRunHint"></span>
+          <button type="button" class="btn btn-sm btn-primary" id="multiRunBtn">파일 대조 검토</button>
+        </div>
+        <div class="inline-confirm hidden" id="multiConfirm" role="region" aria-label="검토 요청 확인"></div>
+        <div id="multiRun"></div>
+      </section>
+      <section class="multi-results" id="multiResults" aria-label="검토 결과"></section>
+    </main>
 
     <!-- 하단 한글 반영 옵션 바 + 푸터 상단 앵커 토스트 -->
     <div class="footer-wrap" id="footerWrap">

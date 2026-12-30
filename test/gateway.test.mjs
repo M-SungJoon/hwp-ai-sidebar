@@ -16,7 +16,13 @@ const freePort = () => new Promise((resolve) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
 });
 const { startGateway } = await import('../src/gateway.mjs');
-const gw = await startGateway({ autoStartCodex: false, port: await freePort() });
+let multiAnswer = { findings: [], more: false };
+const multiSent = [];
+const gw = await startGateway({
+  autoStartCodex: false,
+  port: await freePort(),
+  askMultiAi: async (req) => { multiSent.push(req); return JSON.stringify(multiAnswer); },
+});
 test.after(async () => { await gw.shutdown(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const SAMPLE = new URL('../vendor/hwpxcowork/server/examples/tutorial-agency-skill/attachments/a1.hwpx', import.meta.url);
@@ -337,4 +343,38 @@ test('불러온 파일에서 사이드바가 칠한 형광펜만 떼고, 어느 
   const again = await takeHighlights(await outer.save());
   assert.deepEqual(again.found.map((f) => f.text), [spots[0][1]]);
   assert.equal((await HwpxDoc.load(again.bytes)).sections[0].xml, (await HwpxDoc.load(plain)).sections[0].xml);
+});
+
+test('다중파일 모드: 폴더에서 고른 파일을 동의받아 대조하고, 단일파일 문서는 건드리지 않는다', async () => {
+  const docs = path.join(dir, '대조할 문서');
+  fs.mkdirSync(docs);
+  fs.writeFileSync(path.join(docs, 'a.txt'), '총사업비 100억원');
+  fs.writeFileSync(path.join(docs, 'b.txt'), '총사업비 120억원');
+  fs.writeFileSync(path.join(dir, '밖.txt'), '비밀');
+  const sessionBefore = (await side('/state')).session;
+
+  const { folder } = await side('/multi/scan', { path: docs });
+  assert.deepEqual(folder.files.map((f) => f.rel), ['a.txt', 'b.txt']);
+  assert.equal((await side('/multi/scan', { path: path.join(dir, '없음') })).status, 404);
+  const outside = await side('/multi/link', { root: docs, files: ['a.txt', '../밖.txt'] });
+  assert.deepEqual([outside.status, outside.code], [403, 'OUTSIDE_FOLDER']);
+  assert.equal((await side('/multi/link', { root: docs, files: ['a.txt', 'b.txt'] })).multi.files.length, 2);
+
+  multiAnswer = { more: false, findings: [{ kind: 'mismatch', category: 'number', title: '총사업비', reason: '금액이 다릅니다.', correction: '', evidence: [
+    { file: 'F1', line: 1, quote: '총사업비 100억원', value: '100억원' }, { file: 'F2', line: 1, quote: '총사업비 120억원', value: '120억원' }] }] };
+  const asked = await side('/multi/review', { provider: 'codex' });
+  assert.deepEqual([asked.status, asked.code, asked.files.map((f) => f.name)], [409, 'AI_TRANSFER_NOTICE', ['a.txt', 'b.txt']]);
+  assert.match(asked.error, /OpenAI/);
+  assert.equal(multiSent.length, 0);
+  assert.equal((await side('/multi/review', { provider: 'codex', acknowledge: ['a.txt', 'b.txt'] })).status, 200);
+  let multi;
+  for (let i = 0; i < 50; i++) {
+    ({ multi } = await side('/multi'));
+    if (multi.run.status !== 'running') break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(multi.run.status, 'done');
+  assert.deepEqual(multi.review.findings[0].evidence.map((e) => [e.name, e.value]), [['a.txt', '100억원'], ['b.txt', '120억원']]);
+  assert.equal((await side('/multi/done', { reviewId: multi.review.id, findingId: 1, done: true })).multi.review.findings[0].done, true);
+  assert.deepEqual((await side('/state')).session, sessionBefore);
 });
