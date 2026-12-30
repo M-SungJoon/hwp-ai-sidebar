@@ -335,13 +335,13 @@ export class ClaudeCodeProposer {
       if (parsed.init && !parsed.result) {
         const cut = claudeCutOff(result.stdout, result.stderr, result.code);
         debugRecord('claude.cut_off', cut);
-        if (cut.rejected) throw fault(STOP.failed, `Claude 사용 한도에 도달했습니다(${cut.text}). 한도가 풀린 뒤 실행기를 다시 켜 주세요.`, meta);
+        if (cut.rejected) throw fault(STOP.failed, `Claude 사용 한도에 도달했습니다(${cut.text}). 한도가 풀린 뒤 실행기를 다시 켜 주세요.`, { ...meta, limitReached: true });
         throw fault('CLAUDE_CUT_OFF', `Claude Code 실행이 결과 기록 없이 끝났습니다(${cut.text}).`, { ...meta, cutOff: cut.text, cutOffDetail: cut.detail, restartable: true });
       }
       if (result.code !== 0 || !parsed.result || parsed.result.is_error) {
         const said = String(parsed.result?.result || '');
         if (/not logged in|\/login|log ?in again|authenticat|oauth|credential/i.test(said)) throw fault(STOP.auth, 'Claude 로그인이 끊겼습니다. claude auth login 으로 다시 로그인해 주세요.', meta);
-        if (/limit|한도/i.test(said)) throw fault(STOP.failed, 'Claude 사용 한도에 도달했습니다. 한도가 풀린 뒤 실행기를 다시 켜 주세요.', meta);
+        if (/limit|한도/i.test(said)) throw fault(STOP.failed, 'Claude 사용 한도에 도달했습니다. 한도가 풀린 뒤 실행기를 다시 켜 주세요.', { ...meta, limitReached: true });
         // [hwpx-cowork] 2026-12-13 결과 줄도 없으면(시작 줄 전에 끝남) 마지막 기록 요약을 함께 — 실행기 실패 글에 원인이 보이게(server/worker.js)
         const cut = parsed.result ? null : claudeCutOff(result.stdout, result.stderr, result.code);
         throw fault(STOP.failed, `Claude Code가 작업을 완료하지 못했습니다${cut ? `(${cut.text})` : ''}. 로그인·모델·사용 한도를 확인해 주세요.`, { ...meta, ...(cut ? { cutOff: cut.text, cutOffDetail: cut.detail } : {}) });

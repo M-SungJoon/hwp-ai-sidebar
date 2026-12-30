@@ -682,7 +682,8 @@ class ApiWorker {
         this.statsValue.failed++;
         // provider 오류 본문에는 키·지시·첨부가 포함될 수 있으므로 서버나 로그에 그대로 보내지 않는다.
         if (e?.usage) this.reportUsage(e.usage, e.execution);
-        const message = e?.code === 'CODEX_MCP_INCOMPLETE' ? `${this.who()}가 서버에 작업 결과의 완료·실패를 등록하지 않았습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.`
+        const message = e?.limitReached ? `${this.who()} 사용 한도에 도달했습니다${e.limitUntil ? `(${e.limitUntil} 이후 사용 가능)` : ''}. 한도가 풀린 뒤 다시 요청하거나, 설정에서 다른 AI로 바꾼 뒤 다시 요청해 주세요.`
+          : e?.code === 'CODEX_MCP_INCOMPLETE' ? `${this.who()}가 서버에 작업 결과의 완료·실패를 등록하지 않았습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.`
           : e?.code === 'API_MCP_INCOMPLETE' ? 'AI가 요청을 끝내는 도구(edit 의 done 또는 finish)를 부르지 않고 멈췄습니다. 저장된 부분 결과를 확인한 뒤 다시 요청해 주세요.'
           : e?.code?.startsWith('API_FILE_') ? 'API에서 생성한 파일을 회수·저장하지 못했습니다. 게이트웨이의 파일 다운로드 지원을 확인해 주세요.'
           : e?.code === 'SERVER_UPDATE_REQUIRED' ? '개인 AI 자동 처리에는 최신 중앙 서버가 필요합니다.'

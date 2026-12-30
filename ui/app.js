@@ -543,6 +543,30 @@ function getSavedProfile(providerId) {
   return { model: '', effort: info.defaultEffort, cliPath: '' };
 }
 
+/** 지금 고른 AI·모델·추론 강도. 새 요청과 다시 요청이 함께 쓴다 */
+function getCurrentAiChoice() {
+  const provider = getActiveProviderId();
+  const draft = state.settingsDraftProfiles[provider];
+  const saved = getSavedProfile(provider);
+  const live = state.codex?.provider === provider ? state.codex : null;
+  if (draft) return { provider, model: String(draft.model || '').trim(), effort: String(draft.effort ?? '').trim() };
+  return {
+    provider,
+    model: live ? String(live.model || saved.model || '').trim() : saved.model,
+    effort: live ? String(live.effort ?? saved.effort ?? '').trim() : saved.effort,
+  };
+}
+
+/** 요청을 맡은 AI. 기록이 없는 요청은 지금 고른 AI로 본다 */
+function getRequestProviderId(req) {
+  return req?.options?.runSettings?.kind || getActiveProviderId();
+}
+
+/** 처리 중으로 남았지만 지금 연결된 AI가 맡을 수 없는 요청인가. 질문에 답을 기다리는 요청은 뺀다 */
+function isWrongRunner(req) {
+  return ['pending', 'queued', 'working'].includes(req?.status) && getRequestProviderId(req) !== getActiveProviderId();
+}
+
 function getDraftProfile(providerId) {
   if (state.settingsDraftProfiles[providerId]) {
     return state.settingsDraftProfiles[providerId];
@@ -1550,10 +1574,17 @@ function renderActiveRequest() {
     const statusText = $('reqStatusText');
 
     const activeShort = getProviderInfo(getActiveProviderId()).shortLabel;
-    if (isAwaiting) {
+    const ownerId = getRequestProviderId(latest);
+    const ownerShort = getProviderInfo(ownerId).shortLabel;
+    const wrongRunner = isWrongRunner(latest);
+    if (wrongRunner) {
+      statusText.textContent = '멈춤';
+      badge.className = 'badge badge-pending';
+      $('reqTitle').textContent = `${ownerShort}에 보낸 요청이라 진행되지 않습니다`;
+    } else if (isAwaiting) {
       statusText.textContent = '답변 대기';
       badge.className = 'badge badge-pending';
-      $('reqTitle').textContent = `${activeShort}가 확인 질문을 보냈습니다`;
+      $('reqTitle').textContent = `${ownerShort}가 확인 질문을 보냈습니다`;
     } else if (latest.status === 'pending' || latest.status === 'queued') {
       statusText.textContent = '대기 중';
       badge.className = 'badge badge-pending';
@@ -1569,7 +1600,10 @@ function renderActiveRequest() {
       const hasArrivedProposals = (state.proposals?.length || 0) > 0;
       const workerDown = state.codex && state.codex.status !== 'running' && state.codex.status !== 'starting';
       const coreRestarted = (state.core?.restarts || 0) > 0;
-      if (!isAwaiting && hasArrivedProposals && (workerDown || coreRestarted)) {
+      if (wrongRunner) {
+        staleHint.textContent = `지금 연결된 AI는 ${activeShort}입니다. [취소]한 뒤 새로 요청하면 ${activeShort}로 보냅니다.`;
+        staleHint.classList.remove('hidden');
+      } else if (!isAwaiting && hasArrivedProposals && (workerDown || coreRestarted)) {
         staleHint.textContent = '이미 도착한 제안은 아래에서 바로 검토·반영할 수 있습니다. 검토 상태가 멈춘 경우 [취소]를 눌러도 도착한 제안은 그대로 유지됩니다.';
         staleHint.classList.remove('hidden');
       } else {
@@ -1581,6 +1615,7 @@ function renderActiveRequest() {
     const acts = (Array.isArray(state.activity) ? state.activity : []).slice(-8);
     const activitySig = JSON.stringify([
       isAwaiting,
+      wrongRunner,
       acts.map((a) => [a.at, a.label || a.text || a.detail || a.tool || '']),
     ]);
     if (renderCache.activitySig !== activitySig) {
@@ -1588,7 +1623,7 @@ function renderActiveRequest() {
       const wasNearBottom = actList.scrollHeight - actList.scrollTop - actList.clientHeight < 20;
       actList.innerHTML = acts.length
         ? acts.map((a) => `<div class="activity-item"><span class="activity-time">${fmtTime(a.at)}</span><span>${escapeHtml(a.label || a.text || a.detail || a.tool || '')}</span></div>`).join('')
-        : `<div class="hint">${isAwaiting ? '아래 질문에 답하면 검토를 이어서 진행합니다.' : '작업 내역을 기다리는 중입니다...'}</div>`;
+        : wrongRunner ? '' : `<div class="hint">${isAwaiting ? '아래 질문에 답하면 검토를 이어서 진행합니다.' : '작업 내역을 기다리는 중입니다...'}</div>`;
       if (wasNearBottom) actList.scrollTop = actList.scrollHeight;
     }
 
@@ -2491,6 +2526,7 @@ function renderLastReviewHtml() {
   const box = (title, desc = '') => `<div class="empty-state"><div class="empty-title">${title}</div>${desc}</div>`;
   const line = (text) => `<div class="empty-desc">${text}</div>`;
   if (!req) return box('아직 검토하지 않았습니다', line('위에서 검토할 내용을 정하고 [AI 검토 요청]을 눌러 주세요.'));
+  if (isWrongRunner(req)) return box('검토가 멈춰 있습니다', line('위 안내에 따라 취소한 뒤 새로 요청해 주세요.'));
   if (isRequestRunning(req)) return box('AI가 검토하고 있습니다', line('제안이 도착하면 여기에 표시됩니다.'));
   if (req.status === 'cancelled') return box('검토를 취소했습니다', line('취소하기 전에 도착한 제안이 없습니다.'));
   if (req.status !== 'done') return box('검토를 마치지 못했습니다', line('도착한 제안이 없습니다. 다시 요청해 주세요.'));
@@ -2691,6 +2727,7 @@ function renderProposalList() {
     applied.length,
     rejected.length,
     visibleData,
+    visibleData.length ? '' : renderLastReviewHtml(), // 요청 상태·연결된 AI가 바뀌면 빈 화면 문구도 바뀐다
   ]);
   if (renderCache.proposalsSig === proposalsSig) {
     syncSelectionDom();
@@ -3646,27 +3683,12 @@ async function submitReview() {
   state.busy = true;
   $('reviewBtn').disabled = true;
   try {
-    const activeProvider = getActiveProviderId();
-    const activeDraft = state.settingsDraftProfiles[activeProvider];
-    const saved = getSavedProfile(activeProvider);
-    const model = activeDraft
-      ? String(activeDraft.model || '').trim()
-      : (state.codex?.provider === activeProvider
-        ? String(state.codex.model || saved.model || '').trim()
-        : saved.model);
-    const effort = activeDraft
-      ? String(activeDraft.effort ?? '').trim()
-      : (state.codex?.provider === activeProvider
-        ? String(state.codex.effort ?? saved.effort ?? '').trim()
-        : saved.effort);
     const selectedAttachments = [...state.selectedAids];
     const preserveStructure = Boolean($('preserveStructureCheck')?.checked);
     const focusCategories = [...state.focusCategories];
     const payload = {
       instruction,
-      provider: activeProvider,
-      model,
-      effort,
+      ...getCurrentAiChoice(),
       preserveStructure,
       focusCategories,
       ...(selectedAttachments.length ? { attachments: selectedAttachments } : {}),
@@ -3753,10 +3775,11 @@ async function sendReview(submission, { acknowledgeTransfer = '' } = {}) {
   }
 }
 
-/** 실패한 요청을 보낸 내용 그대로 다시 보낸다 */
+/** 실패한 요청의 내용을 지금 고른 AI로 다시 보낸다. 실행기는 자기 앞으로 온 요청만 맡으므로 예전 AI 지정을 남기지 않는다 */
 function retryLastReview() {
   if (isRequestRunning() || state.busy || !canRetryLastReview()) return;
-  sendReview(state.lastSubmission);
+  const last = state.lastSubmission;
+  sendReview({ ...last, payload: { ...last.payload, ...getCurrentAiChoice() } });
 }
 
 function canRetryLastReview() {

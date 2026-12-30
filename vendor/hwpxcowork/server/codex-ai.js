@@ -127,6 +127,26 @@ export function codexUsage(stdout) {
   return usage;
 }
 
+const LIMIT_RE = /usage.?limit|rate.?limit|quota|resource.?exhausted|too many requests|한도/i;
+
+/** 제공자 오류 글이 사용 한도 도달이면 { limitReached, limitUntil }, 아니면 null. 원문은 돌려주지 않고 풀리는 시각만 뽑는다 */
+export function usageLimit(said) {
+  const text = String(said || '');
+  if (!LIMIT_RE.test(text)) return null;
+  return { limitReached: true, limitUntil: /try again at ((?:[A-Z][a-z]{2} \d{1,2}(?:st|nd|rd|th)?,? (?:\d{4},? )?)?\d{1,2}:\d{2}(?: ?[AP]M)?)/.exec(text)?.[1] || null };
+}
+
+/** 실행 기록에서 Codex 자신의 오류 글만 모은다. 도구 결과에는 문서 본문이 있어 한도 판정에 쓰지 않는다 */
+export function codexErrorText(stdout) {
+  const said = [];
+  for (const line of String(stdout || '').split('\n')) {
+    let event; try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type === 'error') said.push(event.message);
+    if (event?.type === 'turn.failed') said.push(event.error?.message);
+  }
+  return said.filter((x) => typeof x === 'string').join('\n');
+}
+
 /** OS·로그인 저장소·네트워크에 필요한 값만 남긴다. 원래 env 객체는 수정하지 않는다. */
 export function codexEnvironment(env = process.env) {
   const allowed = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|CODEX_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_RUNTIME_DIR|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|LANG|LC_ALL)$/i;
@@ -482,7 +502,7 @@ export class CodexProposer {
       const usage = combineCodexUsage(selected.usage, codexUsage(result.stdout));
       const metadata = { usage, model: selected.model || 'codex-default', effort: selected.effort, selection: selected.selection, execution: 'tool-agent' };
       if (signal?.aborted) throw Object.assign(error('ABORTED', '개인 AI 요청이 취소되었습니다.'), metadata);
-      if (result.code !== 0) throw Object.assign(error('CODEX_FAILED', 'Codex가 검토를 완료하지 못했습니다. 로그인·모델·사용 한도·기관 정책을 확인해 주세요.'), metadata);
+      if (result.code !== 0) throw Object.assign(error('CODEX_FAILED', 'Codex가 검토를 완료하지 못했습니다. 로그인·모델·사용 한도·기관 정책을 확인해 주세요.'), metadata, usageLimit(codexErrorText(result.stdout)));
       return { directMcp: true, ...metadata };
 
     } finally {

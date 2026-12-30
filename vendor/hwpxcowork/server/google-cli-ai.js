@@ -10,7 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { codexEnvironment, runProcess, cleanupRunDirectory } from './codex-ai.js';
+import { codexEnvironment, runProcess, cleanupRunDirectory, usageLimit } from './codex-ai.js';
 import { validateCodexJob } from './codex-mcp.js';
 import { MCP_SURFACE } from './tool-profiles.js';
 import { taskEditorInstructions, modelBriefText, V3_BRIEF_INTRO } from './editor-instructions.js';
@@ -425,6 +425,8 @@ export class GoogleCliProposer {
       const statusFailed = this.provider === 'antigravity' && parsed.result && parsed.result.status && parsed.result.status !== 'SUCCESS';
       if (result.code !== 0 || statusFailed || parsed.errorText) {
         const said = `${parsed.errorText || ''} ${result.stderr || ''}`;
+        const limit = usageLimit(said);
+        if (limit) throw fault('GOOGLE_CLI_FAILED', `${TYPES[this.provider].name} 사용 한도에 도달했습니다.`, { ...meta, ...limit });
         if (/not logged in|login|authenticat|oauth|credential|unauthenticated/i.test(said)) {
           throw fault('GOOGLE_CLI_AUTH_REQUIRED', `${TYPES[this.provider].name} 로그인이 필요합니다. ${TYPES[this.provider].command}를 실행해 본인 Google 계정에 로그인해 주세요.`, meta);
         }
