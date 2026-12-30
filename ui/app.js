@@ -3332,6 +3332,13 @@ async function ensureDocForAttachment() {
   throw new Error('먼저 한글 문서를 열거나 [.hwpx 직접 열기]로 문서를 불러와 주세요.');
 }
 
+const BIG_ATTACHMENT_BYTES = 128 * 1024 * 1024;
+/** 큰 한글 파일은 그림을 줄이느라 수십 초 걸리므로 무엇을 하는 중인지 먼저 알린다 */
+function announceBigAttachments(files) {
+  const big = files.filter((f) => f.size > BIG_ATTACHMENT_BYTES && /\.hwpx$/i.test(f.name));
+  if (big.length) showAlert(`큰 한글 파일의 그림을 줄여 첨부하는 중입니다. 1분쯤 걸릴 수 있습니다. (${big.map((f) => f.name).join(', ')})`, 'info', 0);
+}
+
 async function uploadAttachmentFiles(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length || state.busy) return;
@@ -3341,28 +3348,32 @@ async function uploadAttachmentFiles(fileList) {
     const docId = await ensureDocForAttachment();
     let okCount = 0;
     const failed = [];
+    const notices = [];
     for (const file of files) {
       try {
-        const buf = await file.arrayBuffer();
+        announceBigAttachments([file]);
         const res = await api(`/api/sidebar/docs/${docId}/attachments`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/octet-stream',
             'x-file-name': encodeURIComponent(file.name),
           },
-          body: buf,
+          body: file,
         });
-        if (res.attachment?.aid) {
-          state.knownAids.add(res.attachment.aid);
-          state.selectedAids.add(res.attachment.aid);
+        for (const a of res.added || []) {
+          state.knownAids.add(a.aid);
+          state.selectedAids.add(a.aid);
         }
+        if (res.notice) notices.push(`${file.name}: ${res.notice}`);
         okCount++;
       } catch (err) {
         failed.push(`${file.name}: ${err.message}`);
       }
     }
     await pollState();
-    if (okCount && !failed.length) {
+    if (notices.length) {
+      showAlert([...notices, ...failed].join('\n'), 'info', 0);
+    } else if (okCount && !failed.length) {
       showAlert(`참고 자료 ${okCount}건을 추가했습니다. [자료 대조]를 눌러 검토를 시작해 보세요.`, 'success', 4500);
     } else if (okCount && failed.length) {
       showAlert(`참고 자료 ${okCount}건 추가 완료 (실패 ${failed.length}건: ${failed[0]})`, 'info', 6500);
@@ -3393,6 +3404,7 @@ async function scanAndOpenPath(explicitPath = '') {
 
     if (!scan.isDirectory && scan.file) {
       const docId = await ensureDocForAttachment();
+      announceBigAttachments([scan.file]);
       const res = await api(`/api/sidebar/docs/${docId}/attachments/from-files`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3405,7 +3417,8 @@ async function scanAndOpenPath(explicitPath = '') {
         }
       }
       await pollState();
-      showAlert(`참고 자료를 추가했습니다 (${scan.file.name}).`, 'success', 4000);
+      if (res.notices?.length) showAlert(res.notices.join('\n'), 'info', 0);
+      else showAlert(`참고 자료를 추가했습니다 (${scan.file.name}).`, 'success', 4000);
       return;
     }
 
@@ -3440,7 +3453,7 @@ async function confirmAddFolderFiles() {
   const allFiles = collectVisibleTreeFiles(scan.tree, 'all', []);
   const chosen = allFiles
     .filter((f) => scan.checkedPaths.has(f.fullPath))
-    .map((f) => ({ fullPath: f.fullPath, relPath: f.relPath }));
+    .map((f) => ({ fullPath: f.fullPath, relPath: f.relPath, name: f.name, size: f.size }));
 
   if (!chosen.length) return showAlert('추가할 파일을 하나 이상 선택해 주세요.', 'error');
 
@@ -3448,6 +3461,7 @@ async function confirmAddFolderFiles() {
   renderHeader();
   try {
     const docId = await ensureDocForAttachment();
+    announceBigAttachments(chosen);
     const res = await api(`/api/sidebar/docs/${docId}/attachments/from-files`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3468,7 +3482,9 @@ async function confirmAddFolderFiles() {
     await pollState();
     const addedCount = (res.added || []).length;
     const truncMsg = res.truncated ? ' (문서당 최대 100건 한도 적용)' : '';
-    showAlert(`폴더 구조를 유지해 참고 자료 ${addedCount}건을 추가했습니다.${truncMsg}`, 'success', 4500);
+    const failed = (res.errors || []).map((e) => `${e.file}: ${e.error}`);
+    const details = [...(res.notices || []), ...failed];
+    showAlert([`폴더 구조를 유지해 참고 자료 ${addedCount}건을 추가했습니다.${truncMsg}`, ...details].join('\n'), details.length ? 'info' : 'success', details.length ? 0 : 4500);
   } catch (e) {
     showAlert(e.message, 'error');
   } finally {

@@ -8,8 +8,15 @@ export const MULTI_EXTS = new Set(['.hwpx', '.hwp', '.pdf', '.docx', '.doc', '.x
 const MAX_LISTED = 500;
 const MAX_ENTRIES = 20_000;
 const MAX_DEPTH = 8;
-const MAX_FILE_BYTES = 100 * 1024 * 1024;
+const MiB = 1024 * 1024;
+const MAX_FILE_BYTES = 100 * MiB;
+// 한글 문서의 용량은 거의 그림이고 여기서는 글만 읽으므로 크게 받는다. 고칠 때 원본에 저장해야 하니 그림을 줄이거나 나누지 않는다
+const MAX_HANGUL_BYTES = 1024 * MiB;
 const WORKER_TIMEOUT_MS = 90_000;
+// 고칠 때는 문서를 두 번 열어 견주므로 읽을 때보다 메모리와 시간이 더 든다
+const EDIT_TIMEOUT_MS = 180_000;
+const READ_HEAP_MB = 1024;
+const EDIT_HEAP_MB = 4096;
 const SKIP_DIRS = new Set(['node_modules', '$recycle.bin', 'system volume information', '__pycache__']);
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tif', '.tiff'];
 const UNREADABLE = {
@@ -19,6 +26,13 @@ const UNREADABLE = {
 };
 
 const fault = (status, message, code) => Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
+
+/** 읽지 않을 크기면 그 까닭을, 읽을 수 있으면 빈 글을 돌려준다 */
+export function sizeProblem(ext, size) {
+  const hangul = ext === '.hwp' || ext === '.hwpx';
+  if (size <= (hangul ? MAX_HANGUL_BYTES : MAX_FILE_BYTES)) return '';
+  return hangul ? '1GB가 넘는 한글 파일은 읽지 않습니다.' : '100MB가 넘는 파일은 읽지 않습니다. 필요한 부분만 따로 저장해 연결해 주세요.';
+}
 
 /** full 이 root 자신이거나 그 안에 있는지. 두 경로 모두 정리된 절대 경로여야 한다 */
 export function isInside(root, full) {
@@ -61,7 +75,8 @@ export function resolveInside(root, rel) {
   }
   if (!isInside(fs.realpathSync(root), real)) throw outside();
   if (!stat.isFile()) throw fault(400, '파일이 아닙니다.');
-  if (stat.size > MAX_FILE_BYTES) throw fault(413, '100MB가 넘는 파일은 읽지 않습니다.');
+  const tooBig = sizeProblem(path.extname(full).toLowerCase(), stat.size);
+  if (tooBig) throw fault(413, tooBig);
   return { full: real, size: stat.size, mtimeMs: stat.mtimeMs };
 }
 
@@ -91,7 +106,7 @@ export async function listFolder(root) {
       if (!MULTI_EXTS.has(ext) && !reason) { others++; continue; }
       let size = 0;
       try { size = (await fs.promises.stat(path.join(dir, ent.name))).size; } catch { /* 그 사이 없어진 파일 */ }
-      files.push({ rel: rel ? `${rel}/${ent.name}` : ent.name, dir: rel, name: ent.name, ext, size, reason: reason || (size > MAX_FILE_BYTES ? '100MB가 넘는 파일은 읽지 않습니다.' : '') });
+      files.push({ rel: rel ? `${rel}/${ent.name}` : ent.name, dir: rel, name: ent.name, ext, size, reason: reason || sizeProblem(ext, size) });
     }
     for (const name of dirs) await walk(path.join(dir, name), rel ? `${rel}/${name}` : name, depth + 1);
   };
@@ -99,9 +114,9 @@ export async function listFolder(root) {
   return { root, name: path.basename(root) || root, files, others, truncated };
 }
 
-function runWorker(workerData) {
+function runWorker(workerData, { heapMb = READ_HEAP_MB, timeoutMs = WORKER_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./multi-worker.mjs', import.meta.url), { workerData, resourceLimits: { maxOldGenerationSizeMb: 1024 } });
+    const worker = new Worker(new URL('./multi-worker.mjs', import.meta.url), { workerData, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
     let settled = false;
     const finish = (fn, value) => {
       if (settled) return;
@@ -110,7 +125,7 @@ function runWorker(workerData) {
       worker.terminate().catch(() => {});
       fn(value);
     };
-    const timer = setTimeout(() => finish(reject, fault(422, '파일을 여는 데 시간이 너무 오래 걸려 멈췄습니다.', 'UNREADABLE')), WORKER_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(reject, fault(422, '파일을 여는 데 시간이 너무 오래 걸려 멈췄습니다.', 'UNREADABLE')), timeoutMs);
     worker.on('message', (m) => {
       if (m.ok) return finish(resolve, m.result);
       if (m.error === '파일을 처리하지 못했습니다.') console.error('[multi] 파일 처리 오류:', m.detail);
@@ -169,7 +184,7 @@ export async function readUnits(bytes, name, convertHwp) {
 }
 
 /** 문단 하나의 글을 바꾼다. target = { ref, paraText, start, before } → { bytes, ref, paraText, start } */
-export const editHwpx = (bytes, target, after) => runWorker({ kind: 'edit', bytes, target, after });
+export const editHwpx = (bytes, target, after) => runWorker({ kind: 'edit', bytes, target, after }, { heapMb: EDIT_HEAP_MB, timeoutMs: EDIT_TIMEOUT_MS });
 
 /** 같은 폴더에 다 쓴 뒤 이름을 바꿔 넣는다. 도중에 멈춰도 원본이 반만 써진 채 남지 않는다 */
 export function replaceFile(full, bytes) {

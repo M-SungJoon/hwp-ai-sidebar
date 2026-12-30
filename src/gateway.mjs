@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -28,6 +30,7 @@ import { readDockState, writeDockState, readExceptions, writeExceptions, readAiS
 import { buildFocusScopePromptBlock, formatExceptionsPromptBlock } from './review-prompt.mjs';
 import { cleanSelText, cpLen, matchSelectionToTarget, buildLocatePlanFromParagraphs } from './locate-plan.mjs';
 import { askAi } from './ai-oneshot.mjs';
+import { fitAttachment } from './hwpx-shrink.mjs';
 import { createMultiHangul, locateEntry } from './multi-hangul.mjs';
 import { createMultiReview } from './multi-review.mjs';
 import { ATTACH_EXT_SET, pickLocalPath, buildFolderTree, collectFilesRecursive, formatNestedAttachmentName } from './attachments.mjs';
@@ -869,7 +872,39 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
   }));
 
   // 참고 자료(PDF·Excel·Word·PPT·HWP/HWPX·TXT·이미지 등) 업로드
-  app.post('/api/sidebar/docs/:id/attachments', express.raw({ type: '*/*', limit: '100mb' }), wrap(async (req, res) => {
+  /**
+   * 참고 자료 하나를 코어에 올린다. 커서 AI가 읽지 못할 HWPX는 그림을 줄이고, 그래도 크면 나눠 올린다.
+   * displayName = 코어에 남길 이름, meta = 화면에 보일 원본 정보. → { added, notice }
+   */
+  async function attachFile(docId, filePath, { fileName, displayName = fileName, meta = {} }) {
+    const { files, notice } = await fitAttachment(filePath, fileName);
+    const added = [];
+    try {
+      for (const f of files) {
+        const attachment = await coreFetch(`/api/docs/${docId}/attachments`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'x-file-name': encodeURIComponent(f.name === fileName ? displayName : displayName.replace(fileName, () => f.name)),
+          },
+          body: f.bytes,
+        });
+        const extra = { ...meta, origName: f.name };
+        attachmentMeta.set(`${docId}:${attachment.aid}`, extra);
+        added.push({ ...attachment, ...extra });
+      }
+    } catch (err) {
+      // 일부 조각만 남으면 빠진 부분을 모른 채 대조하게 된다
+      for (const a of added) {
+        attachmentMeta.delete(`${docId}:${a.aid}`);
+        await coreFetch(`/api/docs/${docId}/attachments/${encodeURIComponent(a.aid)}`, { method: 'DELETE' }).catch(() => {});
+      }
+      throw err;
+    }
+    return { added, notice };
+  }
+
+  app.post('/api/sidebar/docs/:id/attachments', wrap(async (req, res) => {
     const rawName = String(req.headers['x-file-name'] || 'reference.txt');
     let fileName;
     try {
@@ -877,15 +912,17 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     } catch {
       fileName = rawName;
     }
-    const attachment = await coreFetch(`/api/docs/${req.params.id}/attachments`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'x-file-name': encodeURIComponent(fileName),
-      },
-      body: req.body,
-    });
-    res.json({ ok: true, attachment });
+    fileName = path.basename(fileName);
+    // 수백 MB 파일도 메모리에 모으지 않고 받는다
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hwp-attach-'));
+    try {
+      const tmp = path.join(dir, 'upload');
+      await pipeline(req, fs.createWriteStream(tmp));
+      const { added, notice } = await attachFile(req.params.id, tmp, { fileName });
+      res.json({ ok: true, attachment: added[0], added, notice });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }));
 
   // Windows 탐색기에서 참고 자료 폴더/파일 선택
@@ -960,6 +997,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     const truncated = files.length > remainingSlots;
     const added = [];
     const errors = [];
+    const notices = [];
 
     for (const item of toProcess) {
       const fullPath = path.resolve(String(item?.fullPath || '').trim());
@@ -973,27 +1011,18 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
         continue;
       }
       try {
-        const bytes = fs.readFileSync(fullPath);
         const origName = path.basename(fullPath);
         const relPath = String(item?.relPath || origName).replace(/\\/g, '/');
         const displayName = rootPath ? formatNestedAttachmentName(relPath, origName) : origName;
-        const attachment = await coreFetch(`/api/docs/${req.params.id}/attachments`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'x-file-name': encodeURIComponent(displayName),
-          },
-          body: bytes,
-        });
         const meta = {
           sourcePath: fullPath,
           relPath,
           rootPath: String(rootPath || ''),
           rootName: String(rootName || (rootPath ? path.basename(rootPath) : '')),
-          origName,
         };
-        attachmentMeta.set(`${req.params.id}:${attachment.aid}`, meta);
-        added.push({ ...attachment, ...meta });
+        const out = await attachFile(req.params.id, fullPath, { fileName: origName, displayName, meta });
+        added.push(...out.added);
+        if (out.notice) notices.push(`${origName}: ${out.notice}`);
       } catch (e) {
         errors.push({ file: item?.relPath || path.basename(fullPath), error: e.message });
       }
@@ -1002,7 +1031,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
     if (!added.length) {
       return res.status(400).json({ ok: false, error: errors[0]?.error || '참고 자료 등록에 실패했습니다.', errors });
     }
-    res.json({ ok: true, added, errors, truncated });
+    res.json({ ok: true, added, errors, notices, truncated });
   }));
 
   // 로컬 파일 또는 폴더 경로로 참고 자료 추가 (폴더 선택 시 하위 폴더·파일 재귀 탐색)
@@ -1055,29 +1084,21 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
 
     const added = [];
     const errors = [];
+    const notices = [];
     for (const item of targets) {
       try {
-        const bytes = fs.readFileSync(item.fullPath);
         const displayName = stat.isDirectory()
           ? formatNestedAttachmentName(item.relPath, item.fileName)
           : item.fileName;
-        const attachment = await coreFetch(`/api/docs/${req.params.id}/attachments`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'x-file-name': encodeURIComponent(displayName),
-          },
-          body: bytes,
-        });
         const meta = {
           sourcePath: item.fullPath,
           relPath: String(item.relPath || item.fileName).replace(/\\/g, '/'),
           rootPath: stat.isDirectory() ? resolved : '',
           rootName: stat.isDirectory() ? (path.basename(resolved) || resolved) : '',
-          origName: item.fileName,
         };
-        attachmentMeta.set(`${req.params.id}:${attachment.aid}`, meta);
-        added.push({ ...attachment, ...meta });
+        const out = await attachFile(req.params.id, item.fullPath, { fileName: item.fileName, displayName, meta });
+        added.push(...out.added);
+        if (out.notice) notices.push(`${item.fileName}: ${out.notice}`);
       } catch (e) {
         errors.push({ file: item.relPath, error: e.message });
       }
@@ -1093,6 +1114,7 @@ export async function startGateway({ autoStartCodex = true, port = SIDEBAR_PORT,
       added,
       skipped,
       errors,
+      notices,
       isDirectory: stat.isDirectory(),
       rootPath: resolved,
       folderCount,
